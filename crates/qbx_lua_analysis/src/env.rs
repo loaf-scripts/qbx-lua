@@ -13,9 +13,23 @@ pub struct BuiltinGlobal {
     pub side: Side,
     /// Whether it is a Lua standard library, such as `os`, rather than a CfxLua addition.
     pub library: bool,
-    pub fields: FxHashSet<SmolStr>,
+    /// The fields the stubs define on it, with the side of the stubs that define each: `Shared` for
+    /// one that the stubs of both sides define, and `Client` for the `Citizen.GetNative` that only
+    /// the client has.
+    pub fields: FxHashMap<SmolStr, Side>,
     pub deprecated: bool,
     pub deprecated_fields: FxHashSet<SmolStr>,
+}
+
+impl BuiltinGlobal {
+    pub fn has_field(&self, field: &str) -> bool {
+        self.fields.contains_key(field)
+    }
+
+    /// The side that has `field`, when the stubs define it.
+    pub fn field_side(&self, field: &str) -> Option<Side> {
+        self.fields.get(field).copied()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -56,7 +70,7 @@ impl Builtins {
         self.globals.entry(name.clone()).or_insert_with(|| BuiltinGlobal {
             side,
             library,
-            fields: FxHashSet::default(),
+            fields: FxHashMap::default(),
             deprecated: false,
             deprecated_fields: FxHashSet::default(),
         })
@@ -101,7 +115,10 @@ impl Builtins {
         let global = self.entry(name, stub.side, stub.library);
         match field {
             Some(field) => {
-                global.fields.insert(field.clone());
+                let side = global.fields.entry(field.clone()).or_insert(stub.side);
+                if *side != stub.side {
+                    *side = Side::Shared;
+                }
                 if deprecated {
                     global.deprecated_fields.insert(field.clone());
                 }
@@ -221,9 +238,12 @@ mod tests {
         }
         assert!(builtins.get("string").unwrap().library);
         assert!(!builtins.get("Citizen").unwrap().library);
-        assert!(builtins.closed_table("os").unwrap().fields.contains("nanotime"));
-        assert!(builtins.closed_table("string").unwrap().fields.contains("format"));
-        assert!(builtins.closed_table("Citizen").unwrap().fields.contains("Wait"));
+        assert!(builtins.closed_table("os").unwrap().has_field("nanotime"));
+        assert!(builtins.closed_table("string").unwrap().has_field("format"));
+        assert!(builtins.closed_table("Citizen").unwrap().has_field("Wait"));
+        let citizen = builtins.closed_table("Citizen").unwrap();
+        assert_eq!(citizen.field_side("Wait"), Some(Side::Shared));
+        assert_eq!(citizen.field_side("GetNative"), Some(Side::Client), "only the client has Citizen.GetNative");
         assert!(builtins.closed_table("math").is_none());
     }
 

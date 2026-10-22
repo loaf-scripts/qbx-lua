@@ -68,7 +68,7 @@ pub fn runtime_definition(path: &str, side: Option<Side>) -> Option<Option<Arc<F
         return Some(Some(Arc::new(FunType { params: params.collect(), ..FunType::default() })));
     }
     let defined = match path.split_once('.') {
-        Some((table, field)) => builtins().get(table).is_some_and(|global| global.fields.contains(field)),
+        Some((table, field)) => builtins().get(table).is_some_and(|global| global.has_field(field)),
         None => builtins().get(path).is_some(),
     };
     defined.then_some(None)

@@ -1,6 +1,7 @@
 use qbx_fivem_data::{is_hash_native_name, native, Side, KNOWN_IMPORTS};
 use qbx_lua_syntax::ast::*;
 use qbx_lua_syntax::visit::{self, Visitor};
+use qbx_lua_syntax::Span;
 
 use rustc_hash::FxHashSet;
 
@@ -46,7 +47,7 @@ pub(super) fn check(input: &FileInput, sink: &mut Sink) {
             format!("'{}' is looked up in the local _ENV, which is nil here, so this raises an error", field.name),
         );
     }
-    Fields { input, sink }.visit_block(&input.chunk.block);
+    Fields { input, regions: &regions, shared: &shared, sink }.visit_block(&input.chunk.block);
 }
 
 fn is_configured(input: &FileInput, name: &str) -> bool {
@@ -151,6 +152,36 @@ fn check_one_sided(input: &FileInput, global: &GlobalRef, guarded: Option<Side>,
     sink.report(rules::NATIVE_WRONG_SIDE, global.span, message);
 }
 
+/// Reports `fivem/native-wrong-side` for `name`, a global or field of the runtime that only `only`
+/// has, read at `span` in code that `guarded` keeps on one side, or else in a script of the side the
+/// input has: one of the other side, or a shared script whose code there `on_both` says also runs on
+/// the other side. Whether it reported.
+fn report_builtin_side(
+    input: &FileInput,
+    name: &str,
+    only: Side,
+    span: Span,
+    guarded: Option<Side>,
+    on_both: impl FnOnce() -> bool,
+    sink: &mut Sink,
+) -> bool {
+    let side = guarded.or(input.side).unwrap_or(Side::Shared);
+    let message = if !only.is_available_on(side) {
+        let (place, unit) = if guarded.is_some() { ("code that only runs on the", "") } else { ("a", " script") };
+        format!("'{name}' only exists on the {}, but this is {place} {}{unit}", only.label(), side.label())
+    } else if only != Side::Shared && guarded.is_none() && input.side == Some(Side::Shared) && on_both() {
+        format!(
+            "'{name}' only exists on the {}, but this shared script also runs on the {}",
+            only.label(),
+            other(only).label()
+        )
+    } else {
+        return false;
+    };
+    sink.report(rules::NATIVE_WRONG_SIDE, span, message);
+    true
+}
+
 fn check_read(input: &FileInput, global: &GlobalRef, regions: &SideRegions, shared: &SharedCode, sink: &mut Sink) {
     let name = global.name.as_str();
     if is_configured(input, name) {
@@ -167,29 +198,11 @@ fn check_read(input: &FileInput, global: &GlobalRef, regions: &SideRegions, shar
     // A shared script also runs on the side that lacks a name, unless a guard keeps the code off it.
     let unguarded_shared = guarded.is_none() && input.side == Some(Side::Shared);
     if let Some(builtin) = builtins().get(name) {
-        let missing_from_shared =
-            builtin.side != Side::Shared && unguarded_shared && shared.runs_on_both(input, global);
-        if !builtin.side.is_available_on(side) {
-            sink.report(
-                rules::NATIVE_WRONG_SIDE,
-                global.span,
-                format!(
-                    "'{name}' only exists on the {}, but this is {place} {}{unit}",
-                    builtin.side.label(),
-                    side.label()
-                ),
-            );
-        } else if missing_from_shared {
-            sink.report(
-                rules::NATIVE_WRONG_SIDE,
-                global.span,
-                format!(
-                    "'{name}' only exists on the {}, but this shared script also runs on the {}",
-                    builtin.side.label(),
-                    other(builtin.side).label()
-                ),
-            );
-        } else if builtin.deprecated {
+        let on_both = || shared.runs_on_both(input, global);
+        if report_builtin_side(input, name, builtin.side, global.span, guarded, on_both, sink) {
+            return;
+        }
+        if builtin.deprecated {
             sink.report_with(
                 rules::DEPRECATED,
                 global.span,
@@ -307,6 +320,8 @@ fn check_definition(input: &FileInput, global: &GlobalRef, meta: bool, sink: &mu
 
 struct Fields<'a, 'b> {
     input: &'a FileInput<'a>,
+    regions: &'a SideRegions,
+    shared: &'a SharedCode,
     sink: &'a mut Sink<'b>,
 }
 
@@ -323,18 +338,41 @@ impl Fields<'_, '_> {
             self.sink.report_with(rules::DEPRECATED, field.span, message, Some(Tag::Deprecated), None);
             return;
         }
-        if builtin.fields.contains(&field.text) || defined_in_project(self.input, table) {
+        if defined_in_project(self.input, table) {
             return;
         }
-        let defined_here = self.input.summary.global_field_defs.iter().any(|(t, f)| t == table && *f == field.text);
-        let resource_defines = self.input.resource.is_some_and(|r| {
-            r.env.defines_field(table, &field.text)
-                || (OX_LIB_STD_EXTENSIONS.contains(&(table, field.text.as_str()))
-                    && r.env.imports_path("@ox_lib/init.lua", self.input.side.unwrap_or(Side::Shared)))
-        });
-        if !defined_here && !resource_defines {
-            self.sink.report(rules::UNDEFINED_FIELD, field.span, format!("'{table}' has no field '{}'", field.text));
+        match builtin.field_side(&field.text) {
+            // A field that the runtime of one side alone has, as the client's `Citizen.GetNative`. The
+            // fields of a table that one side has, as `os.time`, go with the table.
+            Some(side) if side != builtin.side && !self.code_defines(table, &field.text) => {
+                let (input, shared) = (self.input, self.shared);
+                let guarded = self.regions.side_at(field.span.start);
+                let on_both = || {
+                    let global = input.resolution.globals.iter().find(|global| global.span == base.span);
+                    global.is_none_or(|global| shared.runs_on_both(input, global))
+                };
+                let name = format!("{table}.{}", field.text);
+                report_builtin_side(input, &name, side, field.span, guarded, on_both, self.sink);
+            }
+            Some(_) => {}
+            None if !self.code_defines(table, &field.text) => {
+                let message = format!("'{table}' has no field '{}'", field.text);
+                self.sink.report(rules::UNDEFINED_FIELD, field.span, message);
+            }
+            None => {}
         }
+    }
+
+    /// Whether the file or its resource defines `field` on the runtime's `table`, as a library that
+    /// adds `table.contains` does.
+    fn code_defines(&self, table: &str, field: &str) -> bool {
+        let defined_here = self.input.summary.global_field_defs.iter().any(|(t, f)| t == table && *f == field);
+        defined_here
+            || self.input.resource.is_some_and(|r| {
+                r.env.defines_field(table, field)
+                    || (OX_LIB_STD_EXTENSIONS.contains(&(table, field))
+                        && r.env.imports_path("@ox_lib/init.lua", self.input.side.unwrap_or(Side::Shared)))
+            })
     }
 }
 

@@ -2349,8 +2349,7 @@ impl<'r> Yields<'r> {
         if self.local(name).is_some() || RUNS_GIVEN.contains(&path.as_str()) {
             return false;
         }
-        let builtin =
-            builtins().get(root).is_some_and(|global| field.is_none_or(|field| global.fields.contains(field)));
+        let builtin = builtins().get(root).is_some_and(|global| field.is_none_or(|field| global.has_field(field)));
         builtin || (field.is_none() && native(root).is_some())
     }
 

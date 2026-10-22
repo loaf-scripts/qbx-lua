@@ -417,6 +417,41 @@ fn server_libraries_are_missing_on_the_client() {
 }
 
 #[test]
+fn fields_of_the_runtime_that_one_side_has_are_missing_on_the_other() {
+    let wrong_side = |source: &str, side: Option<Side>| call_messages("fivem/native-wrong-side", source, side, &[]);
+    let (client, server, shared) = (Some(Side::Client), Some(Side::Server), Some(Side::Shared));
+    let none = Vec::<String>::new();
+
+    let source = "local wait = Citizen.GetNative(0x4EDE34FBADD967A6)\nCitizen.InvokeNative2(0x4EDE34FBADD967A6, 0)";
+    assert_eq!(wrong_side(source, client), none);
+    assert_eq!(
+        wrong_side(source, server),
+        [
+            "'Citizen.GetNative' only exists on the client, but this is a server script",
+            "'Citizen.InvokeNative2' only exists on the client, but this is a server script"
+        ]
+    );
+    assert_eq!(wrong_side("Citizen.Wait(0)\nlocal f = Citizen.GetNative", server).len(), 1);
+    assert_eq!(wrong_side("Citizen.Wait(0)", server), none, "a field both sides have");
+    assert_eq!(
+        wrong_side("local f = Citizen.GetNative(0)", shared),
+        ["'Citizen.GetNative' only exists on the client, but this shared script also runs on the server"]
+    );
+    assert_eq!(wrong_side("if not IsDuplicityVersion() then\n    Citizen.GetNative(0)\nend", shared), none);
+    assert_eq!(
+        wrong_side("if IsDuplicityVersion() then\n    Citizen.GetNative(0)\nend", shared),
+        ["'Citizen.GetNative' only exists on the client, but this is code that only runs on the server"]
+    );
+    assert_eq!(
+        wrong_side("local function native() return Citizen.GetNative(0) end\nreturn native", shared),
+        none,
+        "a function follows the side that calls it"
+    );
+    let undefined = call_messages("undefined-field", "Citizen.GetNative(0)", server, &[]);
+    assert_eq!(undefined, none, "it exists, on the other side");
+}
+
+#[test]
 fn shared_scripts_use_names_of_one_side_only_where_that_side_runs() {
     let others = [
         (Some(Side::Client), "function GetEmptyBlipCategory() return 12 end"),
