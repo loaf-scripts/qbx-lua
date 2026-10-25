@@ -1348,7 +1348,8 @@ impl<'a> Infer<'a> {
     /// `fact`, or for a comparison with a local, what the type of that local where the comparison
     /// reads it tells, as TypeScript narrows by equality: `cam == activeCam` for an `activeCam` that
     /// is never `nil` or `false` rules those out of `cam`, and one with a local that holds a single
-    /// literal tells that `cam` holds it, or with `~=` that it does not.
+    /// literal tells that `cam` holds it, or with `~=` that it does not. `data?.job == job` for a
+    /// `job` that never gives `nil` there tells that `data` holds a value.
     fn typed_facts<'f>(&self, fact: &'f Fact) -> [Option<Cow<'f, Fact>>; 2] {
         let (other, at, equal) = match fact {
             Fact::SameAs { other, at } => (*other, *at, true),
@@ -1357,6 +1358,9 @@ impl<'a> Infer<'a> {
                 if alternatives.iter().flatten().any(|fact| matches!(fact, Fact::Operand { .. })) =>
             {
                 return [self.possible_alternatives(alternatives).map(Cow::Owned), None];
+            }
+            Fact::ReadIfNeverNil { other } => {
+                return [self.never_nil(*other).then_some(Cow::Owned(Fact::Truthy)), None]
             }
             _ => return [Some(Cow::Borrowed(fact)), None],
         };
@@ -1416,6 +1420,28 @@ impl<'a> Infer<'a> {
             part if !truthy && native_string(part) => true,
             _ => truthy,
         })
+    }
+
+    /// Whether the expression at `span` never gives `nil` there, as its type tells: a `string` never
+    /// does, and a `string?`, or a type that tells nothing, as `unknown` or a generic, may.
+    fn never_nil(&self, span: Span) -> bool {
+        let Some(expr) = expression_at(self.ctx.chunk, span) else { return false };
+        let ty = self.guarded(|| self.expand_aliases(&self.expr(expr), 0));
+        let parts = match &ty {
+            Type::Union(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        !parts.is_empty()
+            && parts.iter().all(|part| match part {
+                Type::Nil
+                | Type::Unknown
+                | Type::Any
+                | Type::Variadic(_)
+                | Type::Tuple(_)
+                | Type::Require(_)
+                | Type::NameOf(_) => false,
+                part => !self.names_no_type(part),
+            })
     }
 
     /// Whether `expr` calls a native that no script of the workspace defines again.

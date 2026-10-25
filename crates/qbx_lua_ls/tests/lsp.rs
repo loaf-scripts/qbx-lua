@@ -3621,6 +3621,67 @@ read()
 }
 
 #[test]
+fn reads_equal_to_a_value_that_is_never_nil_narrow_the_local() {
+    let mut client = Client::start(fixture_root());
+    let text = "\
+---@class Reader
+---@field job string?
+---@field name string
+
+---@param data Reader?
+---@param other Reader
+---@param third Reader?
+---@param job string
+---@param maybe string?
+---@param loose any
+local function read(data, other, third, job, maybe, loose)
+    if data?.job == job then
+        print(data) -- equal to a string
+    end
+    if job == data?.job then
+        print(data) -- string first
+    end
+    if data?.job == maybe then
+        print(data) -- equal to a nilable string
+    end
+    if data?.job == loose then
+        print(data) -- equal to any
+    end
+    if data?.job == other.name then
+        print(data) -- equal to a field
+    end
+    if data?.job ~= job then
+        print(data) -- differs
+        return
+    end
+    print(data) -- after differs
+    if maybe then
+        if third?.job == maybe then
+            print(third) -- narrowed before
+        end
+    end
+end
+read()
+";
+    client.open_with(CLIENT, text);
+    for (needle, expected) in [
+        ("data) -- equal to a string", "data: Reader {"),
+        ("data) -- string first", "data: Reader {"),
+        // A `nil` `maybe` equals the `nil` that `?.` gives for a `nil` `data`.
+        ("data) -- equal to a nilable string", "data: Reader? {"),
+        ("data) -- equal to any", "data: Reader? {"),
+        ("data) -- equal to a field", "data: Reader {"),
+        ("data) -- differs", "data: Reader? {"),
+        ("data) -- after differs", "data: Reader {"),
+        ("third) -- narrowed before", "third: Reader {"),
+    ] {
+        let (l, c) = pos(text, needle, 0);
+        let hover = client.hover_text(CLIENT, l, c);
+        assert!(hover.contains(expected), "{needle}: expected {expected:?} in {hover}");
+    }
+}
+
+#[test]
 fn elseif_conditions_see_what_the_conditions_before_them_ruled_out() {
     let mut client = Client::start(fixture_root());
     let text = "\

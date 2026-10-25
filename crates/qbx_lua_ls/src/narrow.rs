@@ -50,6 +50,11 @@ pub enum Fact {
     SameAs { other: LocalId, at: u32 },
     /// It differs from the value of the local `other` where the comparison reads it, at `at`.
     NotSameAs { other: LocalId, at: u32 },
+    /// It holds a value when the expression at `other` never gives `nil` there, as `data` does after
+    /// `data?.job == job` for a `string` `job`: a read from it equals that value, and `?.` gives
+    /// `nil` for a `nil` one. `Infer::facts_left` reads it into `Truthy` from the type of that
+    /// expression; until then it rules out nothing.
+    ReadIfNeverNil { other: Span },
     /// Its field `key` equals this `true`, `false`, string or integer, or differs from it without
     /// `equal`, as `tab.type == "reports"` tells about `tab`. Which of its types that leaves depends
     /// on the fields they declare, which `Infer::facts_left` reads into a `Without`; until then it
@@ -129,9 +134,11 @@ impl Fact {
     fn apply_part(&self, ty: &Type) -> Option<Type> {
         let unknown = matches!(ty, Type::Unknown | Type::Any);
         match self {
-            Fact::SameAs { .. } | Fact::NotSameAs { .. } | Fact::Field { .. } | Fact::Operand { .. } => {
-                Some(ty.clone())
-            }
+            Fact::SameAs { .. }
+            | Fact::NotSameAs { .. }
+            | Fact::ReadIfNeverNil { .. }
+            | Fact::Field { .. }
+            | Fact::Operand { .. } => Some(ty.clone()),
             Fact::Without(types) => (!types.contains(ty)).then(|| ty.clone()),
             Fact::AnyOf(alternatives) => {
                 let kept: Vec<Type> = alternatives
@@ -2121,10 +2128,19 @@ impl<'a, 'r> Walker<'a, 'r> {
                 if let Some((local, kind)) = self.kind_check(lhs, rhs).or_else(|| self.kind_check(rhs, lhs)) {
                     out.push((local, if equal { Fact::Kind(kind) } else { Fact::NotKind(kind) }));
                 }
-                // `data?.job == 'police'` and `data?.job ~= nil` read a value from `data`.
+                // `data?.job == 'police'` and `data?.job ~= nil` read a value from `data`, and so does
+                // `data?.job == job` for a `job` that is never `nil` there.
                 for (side, other) in [(lhs, rhs), (rhs, lhs)] {
-                    if literal(other).is_some_and(|value| equal != (value == Type::Nil)) {
-                        self.reads(side, out);
+                    match literal(other) {
+                        Some(value) if equal != (value == Type::Nil) => self.reads(side, out),
+                        Some(_) => {}
+                        None if equal => {
+                            let mut read = Facts::new();
+                            self.reads(side, &mut read);
+                            let fact = Fact::ReadIfNeverNil { other: other.span };
+                            out.extend(read.into_iter().map(|(local, _)| (local, fact.clone())));
+                        }
+                        None => {}
                     }
                 }
             }
