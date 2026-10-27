@@ -3405,6 +3405,89 @@ end)
 }
 
 #[test]
+fn editor_features_show_the_types_that_strict_checks() {
+    let mut client = Client::start(fixture_root());
+    let text = "\
+---@class Probe.Call
+---@field onKeypad fun(key: string)
+
+---@alias Probe.TabType 'home'|'reports'
+
+---@class Probe.HomeTab
+---@field type 'home'
+
+---@class Probe.ReportsTab
+---@field type 'reports'
+
+---@class Probe.AnyTab
+---@field type Probe.TabType
+
+---@type Probe.Call?
+local customCall
+
+---@type string?
+ProbeHoverId = nil
+
+RegisterNetEvent('probe:call', function(call, id)
+    customCall = call
+    ProbeHoverId = id
+end)
+
+local function keypad()
+    if not customCall or not ProbeHoverId then return end
+    Wait(0)
+    customCall.onKeypad(ProbeHoverId)
+end
+keypad()
+
+---@param tab Probe.HomeTab|Probe.ReportsTab|Probe.AnyTab
+local function show(tab)
+    if tab.type == 'reports' then
+        print(tab)
+    end
+end
+show({ type = 'home' })
+
+local row = { id = 1 }
+row.label = 'x'
+print(row.label)
+";
+    client.open_with(CLIENT, text);
+    let hover = |client: &mut Client, needle: &str, delta: u32| {
+        let (l, c) = pos(text, needle, delta);
+        client.hover_text(CLIENT, l, c)
+    };
+    let hovers = |client: &mut Client| {
+        [
+            hover(client, "customCall.onKeypad", 0),
+            hover(client, "ProbeHoverId)\nend", 0),
+            hover(client, "tab)\n    end", 0),
+        ]
+    };
+    let [call, id, tab] = hovers(&mut client);
+    assert!(call.contains("customCall: Probe.Call {"), "{call}");
+    assert!(id.contains("ProbeHoverId: string\n"), "{id}");
+    assert!(tab.contains("tab: Probe.ReportsTab"), "{tab}");
+    client.set_strict(true);
+    let [call, id, tab] = hovers(&mut client);
+    assert!(call.contains("customCall: Probe.Call?"), "the guard does not hold after the yield: {call}");
+    assert!(id.contains("ProbeHoverId: string?"), "{id}");
+    assert!(tab.contains("tab: Probe.ReportsTab|Probe.AnyTab"), "as TypeScript narrows: {tab}");
+    assert_eq!(
+        findings(&mut client, CLIENT, &["need-check-nil", "param-type-mismatch"]).len(),
+        2,
+        "the diagnostics read them so"
+    );
+
+    // Definitions still find a field that code sets through a local after its constructor, which
+    // the table does not have with `strict`.
+    let (l, c) = pos(text, "row.label)", 4);
+    let result = client.request("textDocument/definition", client.position_params(CLIENT, l, c));
+    let line = pos(text, "row.label = 'x'", 0).0 as u64;
+    assert_eq!(result[0]["range"]["start"]["line"].as_u64(), Some(line), "{result}");
+}
+
+#[test]
 fn functions_that_call_each_other_have_the_same_types_whichever_is_read_first() {
     let mut client = Client::start(fixture_root());
     client.set_strict(true);

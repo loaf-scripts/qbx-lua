@@ -45,10 +45,21 @@ use crate::document::Document;
 use crate::infer::{FileContext, Infer};
 use crate::workspace::Workspace;
 
+/// Runs `f` with an inference of `doc` that reads types as its diagnostics check them, with `strict`
+/// where the file has it, for the features that show types: hover, signature help, completion,
+/// inlay hints and the declarations of a value's type.
 pub fn with_infer<R>(ws: &Workspace, doc: &Document, f: impl FnOnce(&Infer) -> R) -> R {
     let ctx = FileContext::new(doc.file, &doc.text, &doc.chunk, &doc.resolution);
-    let infer = Infer::new(&ctx, &ws.index).with_strict_natives(ws.strict_for(&doc.path));
+    let infer = Infer::new(&ctx, &ws.index).with_strict(ws.strict_for(&doc.path));
     f(&infer)
+}
+
+/// Runs `f` with an inference of `doc` that reads types without `strict`, for the features that find
+/// code: definitions and references reach a field that code sets through a local after its
+/// constructor, which a table has only without `strict`.
+pub fn with_default_infer<R>(ws: &Workspace, doc: &Document, f: impl FnOnce(&Infer) -> R) -> R {
+    let ctx = FileContext::new(doc.file, &doc.text, &doc.chunk, &doc.resolution);
+    f(&Infer::new(&ctx, &ws.index))
 }
 
 pub fn markdown(value: String) -> lsp_types::MarkupContent {

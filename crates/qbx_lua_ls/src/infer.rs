@@ -661,11 +661,8 @@ pub struct Infer<'a> {
     /// The functions of this file whose types are inferred for the index, by the name that declares
     /// each and its range, as `typing` sets them.
     typing: RefCell<Vec<(SmolStr, Range)>>,
-    /// Whether the diagnostics this inference serves follow `strict`; see `Infer::strict`.
+    /// Whether the file this inference serves follows `strict`; see `Infer::strict`.
     strict: bool,
-    /// Whether natives give what the runtime returns, as `strict` reads them; see
-    /// `Infer::native_result`.
-    strict_natives: bool,
 }
 
 /// Natives call their handles `Vehicle`, `Ped` and so on. They are integers, and resources (ox_lib,
@@ -743,21 +740,12 @@ impl<'a> Infer<'a> {
             truncated: Cell::new(false),
             typing: RefCell::new(Vec::new()),
             strict: false,
-            strict_natives: false,
         }
     }
 
-    /// An inference for the diagnostics of a file whose configuration sets `strict` so.
+    /// An inference for a file whose configuration sets `strict` so.
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
-        self.strict_natives = strict;
-        self
-    }
-
-    /// Reads natives as `strict` does where `strict` is on for the file, as hover and completion
-    /// show what its diagnostics check.
-    pub fn with_strict_natives(mut self, strict: bool) -> Self {
-        self.strict_natives = strict;
         self
     }
 
@@ -766,7 +754,7 @@ impl<'a> Infer<'a> {
     /// `1` or `false`, and the `BOOL` that a pointer it fills holds as the integer `0` or `1`, unless
     /// the resource calls the fxv2 natives, which give both as a `boolean`.
     pub fn native_return(&self, native: &qbx_fivem_data::Native, index: usize) -> Option<Type> {
-        if !self.strict_natives || native.returns().nth(index) != Some("boolean") || self.uses_fxv2_natives() {
+        if !self.strict || native.returns().nth(index) != Some("boolean") || self.uses_fxv2_natives() {
             return None;
         }
         Some(match index == 0 && native.returns_result() {
@@ -795,7 +783,7 @@ impl<'a> Infer<'a> {
     /// `native` as this file reads its parameters: with `strict`, a call passes each but the pointer
     /// that the wrapper takes as an initial value; see `Native::strictly`.
     pub fn read_native(&self, native: qbx_fivem_data::Native) -> qbx_fivem_data::Native {
-        native.strictly(self.strict_natives)
+        native.strictly(self.strict)
     }
 
     /// The signature of `native`, with its parameters as `read_native` and the types of the values
@@ -812,8 +800,9 @@ impl<'a> Infer<'a> {
 
     /// Whether the diagnostics of the file follow the `strict` setting, reporting what TypeScript's
     /// strict mode reports where lua-language-server does not, such as `n + 1` for a `number?`.
-    /// Rules that check something only in strict mode, or less of it outside, ask here. Only the
-    /// diagnostics set it: what the index, hover and completion infer never depends on it.
+    /// Rules that check something only in strict mode, or less of it outside, ask here. The
+    /// diagnostics set it, and so do hover, signature help and completion, which show the types the
+    /// diagnostics check; what the index infers never depends on it.
     pub fn strict(&self) -> bool {
         self.strict
     }

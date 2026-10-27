@@ -465,6 +465,10 @@ With `strict`:
   is read. A local without an annotation that is given a value of unknown type keeps the type it is
   declared with, so `Player.PlayerData` after `local Player = ''` and `Player = GetPlayer()` reads
   a `string`. See [Injected fields](#injected-fields) and [Undefined fields](#undefined-fields).
+- Hover, signature help, completion and inlay hints show the types that these checks read, as the
+  `Call?` of a local that a guard no longer covers after a `Wait`, or the `ReportsTab|AnyTab` that
+  a comparison of a field leaves. Go to definition and references find code as they do without
+  `strict`.
 
 ## Function arguments
 

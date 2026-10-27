@@ -7,7 +7,7 @@ use qbx_lua_syntax::visit::{self, Visitor};
 use qbx_lua_syntax::{SmolStr, Span};
 
 use super::hover::{target_at, Target};
-use super::with_infer;
+use super::with_default_infer;
 use crate::document::Document;
 use crate::index::{FileId, FileOrigin};
 use crate::infer::{table_fields, Infer};
@@ -40,7 +40,7 @@ impl MemberTarget {
 
 /// The field or method under the cursor, identified by where it is defined.
 pub fn member_target(ws: &Workspace, doc: &Document, offset: u32) -> Option<MemberTarget> {
-    let located = with_infer(ws, doc, |infer| match target_at(infer, doc, offset)? {
+    let located = with_default_infer(ws, doc, |infer| match target_at(infer, doc, offset)? {
         Target::Member { info, .. } => {
             let (file, range) = info.location?;
             Some((info.name, file, range))
@@ -253,7 +253,7 @@ fn occurrences_in(ws: &Workspace, doc: &Document, target: &MemberTarget) -> Opti
     occurrences_limited(ws, doc, target, usize::MAX)
 }
 fn occurrences_limited(ws: &Workspace, doc: &Document, target: &MemberTarget, limit: usize) -> Option<Vec<Range>> {
-    with_infer(ws, doc, |infer| {
+    with_default_infer(ws, doc, |infer| {
         let mut finder = Finder {
             doc,
             infer,

@@ -7,7 +7,7 @@ use qbx_lua_syntax::SmolStr;
 use super::class_tables::Classes;
 use super::hover::{event_string_context, target_at, Target};
 use super::member_refs::member_target;
-use super::with_infer;
+use super::{with_default_infer, with_infer};
 use crate::document::Document;
 use crate::index::{EventFamily, EventKind, FileId, FileOrigin};
 use crate::infer::{expanded_bindings, substitute, Decl, Infer};
@@ -82,7 +82,7 @@ pub fn event_references(
     offset: u32,
     include_declaration: bool,
 ) -> Option<Vec<Location>> {
-    with_infer(ws, doc, |infer| {
+    with_default_infer(ws, doc, |infer| {
         let (string, call) = locate(&doc.chunk, offset).string?;
         let ExprKind::String(value) = &string.kind else { return None };
         let family = event_string_context(infer, call)?.family;
@@ -98,7 +98,7 @@ pub fn event_references(
 
 pub fn definition(ws: &Workspace, doc: &Document, position: Position) -> Option<GotoDefinitionResponse> {
     let offset = doc.offset(position);
-    let locations = with_infer(ws, doc, |infer| match target_at(infer, doc, offset) {
+    let locations = with_default_infer(ws, doc, |infer| match target_at(infer, doc, offset) {
         Some(Target::Local(id, _)) => {
             let local = doc.resolution.local(id);
             vec![Location::new(doc.uri.clone(), doc.range(local.decl))]
