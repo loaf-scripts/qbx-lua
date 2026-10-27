@@ -320,14 +320,18 @@ script that no guard keeps on their side. In client scripts, `os` and `io` are n
 there is no `os.exit`, `io.input`, `io.output` or `io.read`, and CfxLua adds `os.createdir`,
 `io.readdir` and timers such as `os.nanotime`.
 
-Where a global is defined in more than one place, it takes the type of one definition. One that is
-or may be a class comes first, as lua-language-server lets a declared type win, then one that sets a
-global table. Among those, the nearest wins: in the same file, then in another file of the same
-resource, then in another resource, then in a definition file. At the same distance, a class
-declared with `---@type` comes before a value that may be of it, as `Config = Config or {}` is, and
-the nearest folder before the others. Definitions that assign `nil` or a value of unknown type only
-count when there is no other, or in the file that makes them. Hover names that definition, and go
-to definition lists the nearest first.
+Where a global is defined in more than one place, it takes the type of one definition. One that a
+`---@type` or `---@class` line above it types comes first, as lua-language-server lets a declared
+type win: after `---@type string?` above `TabletId = nil`, `TabletId` is a `string?` that the guards
+around a read narrow, whatever other definitions assign, such as `TabletId = data.id` in a handler.
+Then one that is or may be a class, then one that sets a global table. Among those, the nearest
+wins: in the same file, then in another file of the same resource, then in another resource, then
+in a definition file. At the same distance, a class declared with `---@type` comes before a value
+that may be of it, as `Config = Config or {}` is, and the nearest folder before the others.
+Definitions that assign `nil` or a value of unknown type only count when there is no other, or in
+the file that makes them. Hover names that definition, and go to definition lists the nearest
+first. The type rules, such as `param-type-mismatch`, take the type that the `---@type` and
+`---@class` lines declare only when they agree.
 
 Where client and server scripts define a global function differently, as two `GetJob`s, a call
 from code that runs on both sides takes the nearest definition of each side, and neither when they
@@ -397,8 +401,9 @@ With `strict`:
 - A loop over a table whose type declares its values, a class, an array, a map or a tuple, as
   `pairs(Config.Blips)` is for a `Config` typed with `---@type`, gives its variables those types, as
   TypeScript does, for the checks that only count declared types. A table that a constructor builds
-  and code fills, as `local seen = {}`, declares nothing. A global that one of its definitions
-  declares as a class has that type for them too, as `Config` has beside `Config = Config or {}`.
+  and code fills, as `local seen = {}`, declares nothing. A global that the value of one of its
+  definitions gives a class has that type for them too; one that a `---@type` or `---@class`
+  declares has it without `strict` as well, as `Config` has beside `Config = Config or {}`.
 - Comparing a field with a literal, as `tab.type == "reports"`, leaves every type of a union whose
   field may hold the literal, as TypeScript narrows, not only those that declare the field with it.
   A `BaseTab|ReportsTab` whose `BaseTab` declares `type` with an alias that lists `"reports"` stays
@@ -433,7 +438,10 @@ With `strict`:
   [Function arguments](#function-arguments).
 - `assign-type-mismatch` reports `field = nil` for a field whose type does not allow `nil`. See
   [Return values](#return-values). A value stored through a union of classes has to fit the field
-  of each of them, not only of one. See [Strict classes](#strict-classes).
+  of each of them, not only of one. See [Strict classes](#strict-classes). A global that the
+  `---@type` of one of its definitions declares has to be given values of that type everywhere, as
+  TypeScript checks a declared variable, so `TabletId = 5` is reported for a `string?`, where
+  lua-language-server narrows the global to what it is given.
 - `unreachable-code` reports the code after a call of `error` or `os.exit` of its own, as
   TypeScript reports the code after a `throw`.
 - `param-type-mismatch`, `assign-type-mismatch` and `return-type-mismatch` also compare the classes
@@ -1094,7 +1102,8 @@ name's alone, as lua-language-server binds it, so `---@type boolean` above
 `local onScreen, x, y = GetScreenCoordFromWorldCoord(...)` types only `onScreen`. Names without a
 type of their own, and other locals whose type is inferred from what they hold, have the type of
 the value they are declared with, which [`cast-local-type`](#local-types) checks. Globals in
-assignments that have no `---@type` above them take any value.
+assignments that have no `---@type` above them take any value, unless
+[`strict`](#strict-mode) is on and the `---@type` of another definition declares the global.
 
 The value stored is what the code is known to give. A global's `nil` tells nothing: one declared as
 `CurrentZone = nil` and set to a name by an event handler holds whatever the handler gives it, so

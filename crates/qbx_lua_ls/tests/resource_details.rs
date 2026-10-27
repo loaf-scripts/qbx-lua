@@ -300,6 +300,7 @@ fn bounds_arrays_keeps_full_counts_and_preserves_duplicate_dependent_identities(
             deprecated: false,
             literal: None,
             range,
+            typed: false,
         });
     }
     index.set_file(

@@ -269,6 +269,7 @@ impl<'a> Indexer<'a> {
                     literal: None,
                     range: self.range(group[field.line.min(group.len() - 1)].span),
                     name: field.name,
+                    typed: false,
                 })
                 .collect();
             self.out.classes.push(ClassDef {
@@ -414,6 +415,7 @@ impl<'a> Indexer<'a> {
     ) -> Symbol {
         let doc = self.ctx.doc_at(doc_anchor);
         let mut kind = SymbolKind::Variable;
+        let typed = doc.declared_class().is_some() || doc.type_at(position).is_some();
         let ty = if let Some(class) = doc.declared_class() {
             if let Some(fields) = value.and_then(table_fields) {
                 self.table_members(class.name.clone(), fields, table_depth + 1);
@@ -465,6 +467,7 @@ impl<'a> Indexer<'a> {
             deprecated: doc.deprecated.is_some(),
             literal: value.and_then(|v| self.literal_text(v)),
             range: self.range(name.span),
+            typed,
         }
     }
 
@@ -708,6 +711,7 @@ impl<'a> Indexer<'a> {
             deprecated: doc.deprecated.is_some(),
             literal: None,
             range,
+            typed: false,
         };
         if name.path.is_empty() && name.method.is_none() {
             if self.is_global(&name.base) {
@@ -964,6 +968,7 @@ impl<'a> Indexer<'a> {
             deprecated: doc.deprecated.is_some(),
             literal: None,
             range: self.range(name_arg.span),
+            typed: false,
         });
     }
 
@@ -1005,6 +1010,7 @@ impl<'a> Indexer<'a> {
             deprecated: false,
             literal: None,
             range: self.range(key.span),
+            typed: false,
         };
         self.push_member(owner, symbol, false, None);
     }

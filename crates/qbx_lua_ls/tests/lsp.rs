@@ -3321,6 +3321,90 @@ check({})
 }
 
 #[test]
+fn globals_that_annotations_declare_are_checked_as_declared() {
+    let mut client = Client::start(fixture_root());
+    let text = "\
+---@param s string
+local function needsString(s) end
+
+---@type string?
+ProbeTabletId = nil
+
+---@type string
+ProbeLabel = 'tablet'
+
+ProbeCount = 0
+
+RegisterNetEvent('probe:tablet', function(id, label)
+    ProbeTabletId = id
+    ProbeTabletId = 5 -- integer
+    ProbeLabel = nil -- cleared
+    ProbeLabel = label
+    ProbeCount = 'none' -- untyped
+end)
+
+local function useTablet()
+    needsString(ProbeTabletId) -- unguarded
+    if not ProbeTabletId then return end
+    needsString(ProbeTabletId) -- guarded
+    Wait(0)
+    needsString(ProbeTabletId) -- waited
+    CreateThread(function()
+        needsString(ProbeTabletId) -- later
+    end)
+    needsString(ProbeLabel)
+    needsString(ProbeCount) -- untyped
+end
+useTablet()
+
+RegisterNetEvent('probe:local', function()
+    if source == '' then return end
+    needsString(source)
+end)
+";
+    client.open_with(CLIENT, text);
+    // Hover takes the type that `---@type` declares too, rather than the `integer` the handler assigns.
+    for (needle, expected) in [
+        ("ProbeTabletId) -- unguarded", "ProbeTabletId: string?\n"),
+        ("ProbeTabletId) -- guarded", "ProbeTabletId: string\n"),
+    ] {
+        let (l, c) = pos(text, needle, 0);
+        let hover = client.hover_text(CLIENT, l, c);
+        assert!(hover.contains(expected), "{needle}: expected {expected:?} in {hover}");
+    }
+    let line = |needle: &str| pos(text, needle, 0).0 as u64;
+    let argument = |needle: &str| {
+        let message = "Cannot assign `string?` to parameter `s` of type `string`".to_string();
+        ("param-type-mismatch".to_string(), line(needle), message)
+    };
+    let stored = |needle: &str, given: &str, name: &str, ty: &str| {
+        let message = format!("Cannot assign `{given}` to `{name}` of type `{ty}`");
+        ("assign-type-mismatch".to_string(), line(needle), message)
+    };
+    let codes = ["param-type-mismatch", "assign-type-mismatch", "impossible-comparison"];
+    assert_eq!(
+        findings(&mut client, CLIENT, &codes),
+        [argument("-- unguarded")],
+        "as lua-language-server reads them, a global takes the type its `---@type` declares, which the guards \
+         narrow, and what it is given elsewhere is not checked; the `integer` that the runtime stubs give \
+         `source`, which a local event sets to `''`, is not checked"
+    );
+    client.set_strict(true);
+    assert_eq!(
+        findings(&mut client, CLIENT, &codes),
+        [
+            stored("-- integer", "integer", "ProbeTabletId", "string?"),
+            stored("-- cleared", "nil", "ProbeLabel", "string"),
+            argument("-- unguarded"),
+            argument("-- waited"),
+            argument("-- later"),
+        ],
+        "with `strict`, as TypeScript checks a declared variable, every assignment is checked, and the guards \
+         hold until the code yields"
+    );
+}
+
+#[test]
 fn functions_that_call_each_other_have_the_same_types_whichever_is_read_first() {
     let mut client = Client::start(fixture_root());
     client.set_strict(true);

@@ -15,7 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::callback_wrappers::{self, Wrapper};
 use crate::index::{
-    instance_class, instance_owner, ClassDef, Distance, FileId, Index, ResourceEntry, Symbol, SymbolKind,
+    instance_class, instance_owner, ClassDef, Distance, FileId, FileOrigin, Index, ResourceEntry, Symbol, SymbolKind,
 };
 use crate::locate::{expression_at, statement_at};
 use crate::luacats::{applies_on, own_type, parse_doc_lines, CastEntry, DocExtend, DocGroup, DocOperator};
@@ -1713,6 +1713,19 @@ impl<'a> Infer<'a> {
         sets
     }
 
+    /// The type that the `---@type` or `---@class` lines above the definitions of the global `name`
+    /// agree on, when one declares it, such as the `string?` of `---@type string?` above
+    /// `TabletId = nil`. A definition without one only tells what it assigns. The runtime stubs do
+    /// not count: their `integer` for `source` leaves out the `''` that a local event gives it, and
+    /// lua-language-server's CfxLua library leaves `source` unknown.
+    pub fn annotated_global(&self, name: &str) -> Option<Type> {
+        let symbols = self.index.globals_named(name, self.ctx.file);
+        let typed = symbols.iter().filter(|(file, symbol)| self.annotates_global(*file, symbol));
+        let mut typed = typed.map(|(_, symbol)| &symbol.ty);
+        let first = typed.next()?;
+        typed.all(|ty| ty == first).then(|| first.clone())
+    }
+
     pub fn global_type(&self, name: &str) -> Type {
         self.global_type_at(name, None)
     }
@@ -1797,23 +1810,34 @@ impl<'a> Infer<'a> {
         with_signatures(fun, self.index.global_extensions(name, self.ctx.file))
     }
 
-    /// The declaration among `symbols`, those of one global, whose type the global takes: of the
-    /// ones that tell its value, one that is or may be a class, as lua-language-server lets a declared
-    /// type win, then one of a global table. Then the nearest: in the same file, then in its resource,
-    /// then elsewhere, where a class declared with `---@type` comes before a value that may be one, as
-    /// `Config = Config or {}` is the `LoafWrapperConfig|table` it declares, and the nearest folder
-    /// before the others. Last, the one whose type says most. A value of unknown type that the file
-    /// itself assigns tells it too, so that `GetPlayer = ESX.GetPlayerFromId` leaves the calls of its
-    /// own file unknown rather than taking another file's `GetPlayer`.
+    /// The declaration among `symbols`, those of one global, whose type the global takes: one that a
+    /// `---@type` or `---@class` line types, as lua-language-server lets a declared type win, so that
+    /// `TabletId = 5` in a handler leaves the `string?` that `---@type string?` above
+    /// `TabletId = nil` declares. The runtime stubs do not count, as `annotated_global` reads them.
+    /// Then, of the ones that tell its value, one that is or may be a class, then one of a global
+    /// table. Then the nearest: in the same file, then in its resource, then elsewhere, where a class
+    /// declared with `---@type` comes before a value that may be one, as `Config = Config or {}` is
+    /// the `LoafWrapperConfig|table` it declares, and the nearest folder before the others. Last, the
+    /// one whose type says most. A value of unknown type that the file itself assigns tells it too,
+    /// so that `GetPlayer = ESX.GetPlayerFromId` leaves the calls of its own file unknown rather than
+    /// taking another file's `GetPlayer`.
     pub fn preferred_global<'s>(&self, symbols: &'s [(FileId, &'s Symbol)]) -> Option<&'s (FileId, &'s Symbol)> {
         symbols.iter().max_by_key(|(file, symbol)| {
+            let annotated = self.annotates_global(*file, symbol);
             let own = *file == self.ctx.file && !matches!(symbol.ty, Type::Nil);
             let (place, folders) = self.index.distance(self.ctx.file, *file);
             let declared = matches!(symbol.ty, Type::Named(..));
             let table = table_rank(&symbol.ty);
             let (place, folders) = (std::cmp::Reverse(place), std::cmp::Reverse(folders));
-            (own || tells_global_value(&symbol.ty), table, place, declared, folders, symbol.ty.specificity())
+            let tells = own || tells_global_value(&symbol.ty);
+            (annotated, tells, table, place, declared, folders, symbol.ty.specificity())
         })
+    }
+
+    /// Whether the definition `symbol` of a global, in `file`, has a `---@type` or `---@class` line
+    /// that declares its type, outside the runtime stubs.
+    fn annotates_global(&self, file: FileId, symbol: &Symbol) -> bool {
+        symbol.typed && self.index.file(file).is_some_and(|entry| entry.origin != FileOrigin::Stub)
     }
 
     pub fn local_type(&self, id: LocalId) -> Type {

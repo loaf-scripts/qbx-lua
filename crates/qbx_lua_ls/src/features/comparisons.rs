@@ -153,7 +153,7 @@ impl<'a, 'b> Declared<'a, 'b> {
                         false => Type::union(types),
                     }
                 }
-                _ => self.of(expr),
+                _ => self.global(&name.text),
             },
             ExprKind::Field { base, name, .. } => self.field(base, &Key::Name(&name.text), true, 0),
             ExprKind::Index { base, index, .. } => match index.as_string() {
@@ -176,7 +176,7 @@ impl<'a, 'b> Declared<'a, 'b> {
         match &expr.kind {
             ExprKind::Name(name) => match self.infer.ctx.resolution.resolve_at(name.span.start) {
                 Some(Resolved::Local(id)) => self.local(id, name.span.start, depth),
-                _ => self.global(&name.text),
+                _ => self.narrowed_global(name),
             },
             ExprKind::Field { base, name, .. } => {
                 self.narrowed_field(expr, self.field(base, &Key::Name(&name.text), true, depth))
@@ -474,11 +474,25 @@ impl<'a, 'b> Declared<'a, 'b> {
         }
     }
 
-    /// The type of a global typed as one class by everything that sets it. Its other values are
+    /// The type of the global `name` where it is read, as `global` declares it, without what the
+    /// guards around the read rule out, as for a local.
+    fn narrowed_global(&self, name: &Name) -> Type {
+        let ty = self.global(&name.text);
+        match ty.is_unknown() {
+            true => ty,
+            false => self.infer.global_narrowed(&name.text, name.span.start, ty, self.through_calls),
+        }
+    }
+
+    /// The type of a global that its definitions declare: the one their `---@type` or `---@class`
+    /// lines agree on, as lua-language-server lets a declared type win over the values assigned
+    /// elsewhere, or else a class that everything that sets it types it as. Its other values are
     /// inferred from what is assigned to it. With `strict`, as TypeScript reads a declared global, a
-    /// class that one of them declares wins, as it does for the type of the global, so
-    /// `---@type Settings` above `Config = {}` types `Config` beside a `Config = Config or {}`.
+    /// class that the value of one of them has wins, as it does for the type of the global.
     fn global(&self, name: &str) -> Type {
+        if let Some(ty) = self.infer.annotated_global(name) {
+            return ty;
+        }
         let symbols = self.infer.index.globals_named(name, self.classes.file());
         if self.infer.strict() {
             let preferred = self.infer.preferred_global(&symbols).map(|(_, symbol)| &symbol.ty);
@@ -496,14 +510,14 @@ impl<'a, 'b> Declared<'a, 'b> {
         }
     }
 
-    /// The type that an assignment to `target` has to store: what its local is declared with,
-    /// whatever it holds before, or the declared type of the field or entry it sets, which no guard
-    /// narrows, as the `{ name: string }` that `list[#list + 1]` of a `{ name: string }[]` takes.
+    /// The type that an assignment to `target` has to store: what its local or global is declared
+    /// with, whatever it holds before, or the declared type of the field or entry it sets, which no
+    /// guard narrows, as the `{ name: string }` that `list[#list + 1]` of a `{ name: string }[]` takes.
     pub fn target(&self, target: &Expr) -> Type {
         match &target.kind {
             ExprKind::Name(name) => match self.infer.ctx.resolution.resolve_at(name.span.start) {
                 Some(Resolved::Local(id)) => self.declaration(id),
-                _ => self.of(target),
+                _ => self.global(&name.text),
             },
             ExprKind::Field { base, name, .. } => self.entry(base, &Key::Name(&name.text)),
             ExprKind::Index { base, index, .. } => match index.as_string() {

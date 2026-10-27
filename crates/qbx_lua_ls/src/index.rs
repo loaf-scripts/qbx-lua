@@ -143,6 +143,10 @@ pub struct Symbol {
     /// Source text of a short literal value, shown in hovers as `name: type = value`.
     pub literal: Option<SmolStr>,
     pub range: Range,
+    /// Whether a `---@type` or `---@class` above the assignment that defines it gives its type,
+    /// rather than the value it is given, as the type rules read a global. Function declarations,
+    /// exports and the fields of classes leave it unset; see `Member::typed` for members.
+    pub typed: bool,
 }
 
 impl Symbol {
@@ -843,9 +847,9 @@ impl Index {
     fn differences<'a>(&self, before: Option<&'a FileEntry>, after: Option<&'a FileEntry>, out: &mut FxHashSet<Read>) {
         let globals = |entry: Option<&'a FileEntry>| {
             let globals = entry.into_iter().flat_map(|entry| &entry.index.globals);
-            globals.map(|symbol| (Read::Global(symbol.name.clone()), &symbol.ty))
+            globals.map(|symbol| (Read::Global(symbol.name.clone()), (&symbol.ty, symbol.typed)))
         };
-        changed_groups(out, globals(before), globals(after), |a, b| a == b && a.same_origins(b));
+        changed_groups(out, globals(before), globals(after), |a, b| a == b && a.0.same_origins(b.0));
         let members = |entry: Option<&'a FileEntry>| {
             entry.into_iter().flat_map(|entry| &entry.index.members).map(|member| {
                 let Member { owner, symbol, injected, visibility, typed, side } = member;
@@ -1468,6 +1472,7 @@ mod tests {
                 deprecated: false,
                 literal: None,
                 range: Range::default(),
+                typed: false,
             };
             FileEntry {
                 path: PathBuf::from("mid.lua"),
