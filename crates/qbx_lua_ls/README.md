@@ -215,7 +215,9 @@ the field with that literal, as `"reports"` or `"reports"|"users"`, the others a
 one whose alias also lists it, and without such a type those whose field may hold the value are
 left. With [strict](../../docs/reference.md#strict-mode), as TypeScript narrows, every type whose
 field may hold it is left. A field differs from a literal in every type but those that declare it
-as that literal alone. A comparison with another local narrows by what the type of that local rules out,
+as that literal alone. A false field, as in `if not data?.content then`, leaves out the types that
+declare it with a type that is never `nil` or `false`, while one that is optional, a `boolean` or
+not declared there stays. A comparison with another local narrows by what the type of that local rules out,
 as TypeScript narrows by equality: after `if cam ~= activeCam then return end`, a `number?` is a
 `number` when `activeCam` is one, and a local typed as one literal narrows as that literal does.
 `type(name)` keeps the values of the kind it names. Classes count as tables, and

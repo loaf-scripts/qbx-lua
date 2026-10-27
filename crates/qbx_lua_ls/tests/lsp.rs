@@ -4150,6 +4150,100 @@ both({ type = 'home', label = 'h' })
 }
 
 #[test]
+fn false_fields_rule_out_the_types_that_declare_them_never_false() {
+    let mut client = Client::start(fixture_root());
+    let text = "\
+---@class Test.Cell
+---@field key string
+
+---@class Test.Point
+---@field x number
+
+---@class Test.Inventory
+---@field content table<string, Test.Cell>
+---@field label? string
+
+---@param point vector2|Test.Point
+local function usePoint(point) print(point) end
+
+---@param value Test.Cell|vector2|Test.Point
+local function short(value)
+    if not value.key then
+        usePoint(value)
+    end
+    if type(value) == 'table' and value.key then
+        print(value)
+    else
+        usePoint(value) -- not a cell
+    end
+    return type(value) == 'table' and value.key and value or usePoint(value)
+end
+short(vector2(0.0, 0.0))
+
+---@param handler number|Test.Cell
+local function keyOf(handler)
+    return handler.key or handler.name
+end
+keyOf(1)
+
+local Callable = {}
+setmetatable(Callable, { __call = function() return 1 end })
+---@cast Callable +fun(): integer
+
+local function call()
+    if Callable.Lock then
+        return
+    end
+    local called = Callable()
+    return called
+end
+call()
+
+---@param inventory Test.Inventory?
+local function contents(inventory)
+    if not inventory?.content then
+        print(inventory) -- no content
+    end
+    if not inventory?.label then
+        print(inventory) -- no label
+    end
+    for _, cell in pairs(inventory?.content or inventory or {}) do
+        local key = cell.key ---@type string
+        print(key)
+    end
+    if not inventory then
+        return
+    end
+    if not inventory.content then
+        print(inventory) -- never without content
+    end
+end
+contents(nil)
+";
+    client.open_with(CLIENT, text);
+    let codes = ["assign-type-mismatch", "param-type-mismatch", "undefined-field"];
+    let found = findings(&mut client, CLIENT, &codes);
+    assert!(found.is_empty(), "a `Test.Cell` always has its `key`, and a `Test.Inventory` its `content`: {found:?}");
+    for (needle, expected) in [
+        // A `Test.Point` is a table without a `key` too.
+        ("value) -- not a cell", "value: vector2|Test.Point\n"),
+        // Reading a field from a number raises, so no type is left, and the guard tells nothing.
+        ("handler.name", "handler: number|Test.Cell"),
+        // The `fun` of a table that its metatable makes callable stays.
+        ("called = ", "called: integer"),
+        ("inventory) -- no content", "inventory: nil\n"),
+        // An optional field may be `nil` in a `Test.Inventory` too.
+        ("inventory) -- no label", "inventory: Test.Inventory? {"),
+        // A guard that no type passes leaves what the guards before it left.
+        ("inventory) -- never without content", "inventory: Test.Inventory {"),
+    ] {
+        let (l, c) = pos(text, needle, 0);
+        let hover = client.hover_text(CLIENT, l, c);
+        assert!(hover.contains(expected), "{needle}: expected {expected:?} in {hover}");
+    }
+}
+
+#[test]
 fn literal_fields_that_differ_rule_out_the_types_they_exhaust() {
     let mut client = Client::start(fixture_root());
     let text = "\

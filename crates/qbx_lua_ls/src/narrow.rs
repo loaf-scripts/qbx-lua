@@ -60,6 +60,10 @@ pub enum Fact {
     /// on the fields they declare, which `Infer::facts_left` reads into a `Without`; until then it
     /// rules out nothing.
     Field { key: SmolStr, value: Type, equal: bool },
+    /// Its field `key` is `nil` or `false`, as `data?.content` being false tells about `data`. Which
+    /// of its types that leaves depends on the fields they declare, which `Infer::facts_left` reads
+    /// into a `Without`; until then it rules out nothing.
+    FieldFalsy { key: SmolStr },
     /// It is none of these types, as a `Field` fact rules them out.
     Without(Vec<Type>),
     /// The side of an `and` or `or` at `side` was true, or false without `truthy`, which tells
@@ -98,12 +102,14 @@ impl Fact {
     /// them, as lua-language-server reads such code: `unknown` after `type(x) ~= 'table'` for a
     /// table, or after `if x` for a value that is always `nil`; `nil` after `not x` or `x == nil`
     /// for one that never is; and the kind of the literal after `x == 5` for a value that is never a
-    /// number. `None` keeps the type whole, as after `x ~= 'a'` for an `'a'`, or `x == 'c'` for an
-    /// `'a'|'b'`.
+    /// number. A guard on a field that no type of `ty` passes, as `not data.name` for a `name` that
+    /// is a `string`, leaves `ty` as the guards before it left it. `None` keeps the type whole, as
+    /// after `x ~= 'a'` for an `'a'`, or `x == 'c'` for an `'a'|'b'`.
     pub fn ruled_out(&self, ty: &Type) -> Option<Type> {
         match self {
             Fact::NotKind(_) | Fact::Truthy => Some(Type::Unknown),
             Fact::Falsy | Fact::Is(Type::Nil) => Some(Type::Nil),
+            Fact::Without(_) => Some(ty.clone()),
             Fact::Is(value) => {
                 let kind = type_name(value)?;
                 let parts = match ty {
@@ -138,6 +144,7 @@ impl Fact {
             | Fact::NotSameAs { .. }
             | Fact::ReadIfNeverNil { .. }
             | Fact::Field { .. }
+            | Fact::FieldFalsy { .. }
             | Fact::Operand { .. } => Some(ty.clone()),
             Fact::Without(types) => (!types.contains(ty)).then(|| ty.clone()),
             Fact::AnyOf(alternatives) => {
@@ -2075,6 +2082,9 @@ impl<'a, 'r> Walker<'a, 'r> {
                 out.extend(self.place(cond).map(|field| (field, if holds { Fact::Truthy } else { Fact::Falsy })));
                 if holds {
                     self.reads(cond, out);
+                } else if let Some((base, key)) = read_field(cond) {
+                    // `data?.content` is false when `data` is `nil` or its `content` is.
+                    out.extend(self.place(base).map(|place| (place, Fact::FieldFalsy { key })));
                 }
             }
             ExprKind::Unary { op: UnOp::Not, expr } => self.facts(expr, !holds, out),
@@ -2157,14 +2167,7 @@ impl<'a, 'r> Walker<'a, 'r> {
         if *value == Type::Nil {
             return;
         }
-        let (base, key) = match &side.unparen().kind {
-            ExprKind::Field { base, name, .. } => (base, name.text.clone()),
-            ExprKind::Index { base, index, .. } => match index.as_string() {
-                Some(key) => (base, key.clone()),
-                None => return,
-            },
-            _ => return,
-        };
+        let Some((base, key)) = read_field(side) else { return };
         if let Some(place) = self.place(base) {
             out.push((place, Fact::Field { key, value: value.clone(), equal }));
         }
@@ -2228,9 +2231,13 @@ impl<'a, 'r> Walker<'a, 'r> {
             if sides.iter().any(|(side, facts)| facts.is_empty() && either_boolean(side)) {
                 continue;
             }
-            let alternatives = sides.into_iter().map(|(side, facts)| match facts.is_empty() {
-                true => vec![Fact::Operand { side: side.span, truthy: holds }],
-                false => facts,
+            // A side whose facts are one `AnyOf`, as those of `a and b` in `a and b and c`, adds its
+            // alternatives to those of the whole, which is then read as the `AnyOf` of one `and` is.
+            let alternatives = sides.into_iter().flat_map(|(side, facts)| match <[Fact; 1]>::try_from(facts) {
+                Ok([Fact::AnyOf(alternatives)]) => alternatives,
+                Ok([fact]) => vec![vec![fact]],
+                Err(facts) if facts.is_empty() => vec![vec![Fact::Operand { side: side.span, truthy: holds }]],
+                Err(facts) => vec![facts],
             });
             out.push((local, Fact::AnyOf(alternatives.collect())));
         }
@@ -2716,6 +2723,16 @@ pub fn field_path(resolution: &Resolution, expr: &Expr) -> Option<(Root, Vec<Smo
             }
             _ => return None,
         }
+    }
+}
+
+/// The value that `expr` reads a field from and the key it reads, as `tab` and `type` of `tab.type`,
+/// `tab?.type` and `tab["type"]`.
+fn read_field(expr: &Expr) -> Option<(&Expr, SmolStr)> {
+    match &expr.unparen().kind {
+        ExprKind::Field { base, name, .. } => Some((base, name.text.clone())),
+        ExprKind::Index { base, index, .. } => Some((base, index.as_string()?.clone())),
+        _ => None,
     }
 }
 

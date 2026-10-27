@@ -1203,9 +1203,10 @@ impl<'a> Infer<'a> {
         Ok(Type::union(left.into_iter().chain(opaque)))
     }
 
-    /// `fact`, with the `Fact::Field`s it holds read into the `Fact::Without`s they make of
-    /// `declared`, given `facts`, all that hold with it: the literals that the `~=` comparisons of a
-    /// field among them rule out together, as `"component"` and `"prop"` do for a `"component"|"prop"`.
+    /// `fact`, with the `Fact::Field`s and `Fact::FieldFalsy`s it holds read into the
+    /// `Fact::Without`s they make of `declared`, given `facts`, all that hold with it: the literals
+    /// that the `~=` comparisons of a field among them rule out together, as `"component"` and
+    /// `"prop"` do for a `"component"|"prop"`.
     fn with_field_types<'f>(&self, fact: &Cow<'f, Fact>, declared: &Type, facts: &[Cow<'f, Fact>]) -> Cow<'f, Fact> {
         match &**fact {
             Fact::Field { key, value, equal } => {
@@ -1218,11 +1219,16 @@ impl<'a> Infer<'a> {
                     .collect();
                 Cow::Owned(self.field_fact(declared, key, value, *equal, &excluded))
             }
+            Fact::FieldFalsy { key } => Cow::Owned(self.falsy_field_fact(declared, key)),
             Fact::AnyOf(alternatives)
-                if alternatives.iter().flatten().any(|fact| matches!(fact, Fact::Field { .. })) =>
+                if alternatives
+                    .iter()
+                    .flatten()
+                    .any(|fact| matches!(fact, Fact::Field { .. } | Fact::FieldFalsy { .. })) =>
             {
                 let read = |fact: &Fact| match fact {
                     Fact::Field { key, value, equal } => self.field_fact(declared, key, value, *equal, &[]),
+                    Fact::FieldFalsy { key } => self.falsy_field_fact(declared, key),
                     other => other.clone(),
                 };
                 Cow::Owned(Fact::AnyOf(alternatives.iter().map(|facts| facts.iter().map(read).collect()).collect()))
@@ -1293,6 +1299,61 @@ impl<'a> Infer<'a> {
         };
         let ruled_out = parts.iter().zip(&fields).filter(|(_, field)| rules_out(field)).map(|(part, _)| part.clone());
         Fact::Without(ruled_out.collect())
+    }
+
+    /// The types of `declared` that its field `key` being `nil` or `false` rules out, as a
+    /// `Fact::Without`: those that declare the field with a type that never is, as `Inventory` for
+    /// `---@field content Item[]`. A type that declares no such field reads `nil` from it, as a
+    /// `vector2` or a `table<string, Item>` does, and a field that is optional, a boolean, of a type
+    /// that tells nothing or only typed from what code stores in it may be either. A number or a
+    /// boolean is ruled out too, as reading a field from one raises an error. A function stays, as
+    /// the `fun` that `---@cast Inventory +fun()` adds to a table its metatable makes callable does.
+    fn falsy_field_fact(&self, declared: &Type, key: &str) -> Fact {
+        let parts = match declared {
+            Type::Union(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        let unreadable = |part: &Type| {
+            matches!(
+                part,
+                Type::Boolean
+                    | Type::BooleanLit(_)
+                    | Type::Number
+                    | Type::Integer
+                    | Type::IntLit(_)
+                    | Type::Handle(_)
+                    | Type::Thread
+            )
+        };
+        let never_falsy = |part: &Type| {
+            let members = self.guarded(|| self.members_matching(part, Some(key)));
+            let mut typed = members.iter().filter(|member| !member.inferred).peekable();
+            typed.peek().is_some() && typed.all(|member| self.never_falsy(&member.ty))
+        };
+        Fact::Without(parts.iter().filter(|part| unreadable(part) || never_falsy(part)).cloned().collect())
+    }
+
+    /// Whether no value of `ty` is `nil` or `false`: a string, a number or a table never is, while a
+    /// `boolean`, a `string?` or a type that tells nothing, as `unknown` or a generic, may be.
+    fn never_falsy(&self, ty: &Type) -> bool {
+        let ty = self.expand_aliases(ty, 0);
+        let parts = match &ty {
+            Type::Union(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        !parts.is_empty()
+            && parts.iter().all(|part| match part {
+                Type::Nil
+                | Type::Boolean
+                | Type::BooleanLit(false)
+                | Type::Unknown
+                | Type::Any
+                | Type::Variadic(_)
+                | Type::Tuple(_)
+                | Type::Require(_)
+                | Type::NameOf(_) => false,
+                part => !self.names_no_type(part),
+            })
     }
 
     /// Whether `ty` is a name that names no class or alias the file sees, as a generic does in the
