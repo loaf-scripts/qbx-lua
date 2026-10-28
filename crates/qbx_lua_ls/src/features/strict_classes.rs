@@ -4,7 +4,8 @@
 //! through values of it and reads from them may only use its declared fields, including those
 //! keyed by a literal like `---@field [1] number`, and keys of a type one of its indexes takes. The
 //! table the `---@class` annotation declares may still take fields and methods, which then count
-//! as declared.
+//! as declared. Fields used through `exports.<resource>` are checked against the class declared for
+//! its exports, which also holds what the files that describe them set.
 
 use qbx_lua_syntax::ast::*;
 use qbx_lua_syntax::Span;
@@ -12,6 +13,7 @@ use qbx_lua_syntax::Span;
 use super::class_tables::{accesses, class_tables, entries, Classes, Key};
 use crate::index::FileId;
 use crate::infer::Infer;
+use crate::types::Type;
 
 /// Each field or key that a table constructor, an assignment or a read uses on a strict class that
 /// does not declare it, with the message naming both. `by_default` tells whether `strict_classes`
@@ -32,10 +34,23 @@ pub fn undeclared_fields(infer: &Infer, chunk: &Chunk, by_default: impl Fn(FileI
     }
     let file = classes.file();
     for access in accesses(infer, chunk, true).into_iter().filter(|access| !access.on_class_table) {
-        let Some((class, _, view)) = classes.class_of(&access.owner, file) else { continue };
-        if classes.is_strict(&class, view, &by_default) && !classes.declares(&class, view, &access.key) {
-            out.push((access.span, message(&access.key, &class)));
+        // The exports of a resource are a value of the type declared for them.
+        let export_type = match access.owner.without_nil() {
+            Type::Exports(Some(resource)) => infer.declared_export_type(&resource),
+            _ => None,
+        };
+        let owner = export_type.as_ref().unwrap_or(&access.owner);
+        let Some((class, _, view)) = classes.class_of(owner, file) else { continue };
+        if !classes.is_strict(&class, view, &by_default) || classes.declares(&class, view, &access.key) {
+            continue;
         }
+        // They also hold what the files that describe them set for this side, as
+        // `function exports.res:name() end` does, and what the resource registers.
+        let held = |name: &str| infer.member(&access.owner, name).is_some();
+        if export_type.is_some() && matches!(access.key, Key::Name(name) if held(name)) {
+            continue;
+        }
+        out.push((access.span, message(&access.key, &class)));
     }
     out
 }

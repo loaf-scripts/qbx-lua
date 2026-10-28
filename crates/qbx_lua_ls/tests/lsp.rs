@@ -17538,6 +17538,72 @@ fn methods_that_the_declared_type_of_an_export_lacks_are_reported() {
 }
 
 #[test]
+fn strict_classes_declared_for_exports_check_what_is_used_through_them() {
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            if let (Ok(root), Ok(temp)) = (self.0.canonicalize(), std::env::temp_dir().canonicalize()) {
+                if root.parent() == Some(temp.as_path()) {
+                    let _ = std::fs::remove_dir_all(root);
+                }
+            }
+        }
+    }
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "qbx-strict-exports-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+    )));
+    let write = |relative: &str, text: &str| {
+        let path = fixture.0.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "qbxlint.toml",
+        "strict_classes = true\n\n[[overrides]]\nfiles = ['app/types/client.lua']\nside = 'client'\n",
+    );
+    write(
+        "app/fxmanifest.lua",
+        "fx_version 'cerulean'\ngame 'gta5'\nclient_script 'client.lua'\nserver_script 'server.lua'\n",
+    );
+    write(
+        "app/types/shared.lua",
+        "---@meta\n\n---@class StrictExports\n---@field Declared fun(self: StrictExports): number\n\
+         exports.strict_res = {}\n\nfunction exports.strict_res:ByStatement() end\n",
+    );
+    write("app/types/client.lua", "---@meta\n\nfunction exports.strict_res:ClientOnly() end\n");
+    write("strict_res/fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n");
+    write("strict_res/server.lua", "exports('Registered', function() end)\n");
+    write(
+        "app/server.lua",
+        "local aliased = exports.strict_res\n\
+         print(exports.strict_res:Declared(), exports.strict_res:ByStatement(), exports.strict_res:Registered())\n\
+         print(exports.strict_res.Missing, exports.strict_res:ClientOnly(), aliased.Missing)\n",
+    );
+    write("app/client.lua", "print(exports.strict_res:ClientOnly(), exports.strict_res:Nope())\n");
+    let mut client = Client::start(fixture.0.clone());
+    let mut found = |file: &str| {
+        let mut found = findings(&mut client, file, &["undefined-field", "undeclared-field"]);
+        found.sort();
+        found.into_iter().map(|(code, line, message)| format!("{line} {code}: {message}")).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        found("app/server.lua"),
+        [
+            "2 undeclared-field: Field `ClientOnly` is not declared in strict class `StrictExports`",
+            "2 undeclared-field: Field `Missing` is not declared in strict class `StrictExports`",
+            "2 undeclared-field: Field `Missing` is not declared in strict class `StrictExports`",
+        ],
+        "methods that files describing the exports set count on their side, and so do registered exports"
+    );
+    assert_eq!(
+        found("app/client.lua"),
+        ["0 undeclared-field: Field `Nope` is not declared in strict class `StrictExports`"]
+    );
+}
+
+#[test]
 fn completes_resources_and_exports_in_both_spellings() {
     let mut client = Client::start(fixture_root());
     let text = client.open(CLIENT);
