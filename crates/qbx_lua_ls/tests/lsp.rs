@@ -17570,7 +17570,8 @@ fn strict_classes_declared_for_exports_check_what_is_used_through_them() {
     write(
         "app/types/shared.lua",
         "---@meta\n\n---@class StrictExports\n---@field Declared fun(self: StrictExports): number\n\
-         exports.strict_res = {}\n\nfunction exports.strict_res:ByStatement() end\n",
+         exports.strict_res = {}\n\nfunction exports.strict_res:ByStatement() end\n\n\
+         ---@type StrictExports\nexports.typed_res = {}\n\nfunction exports.typed_res:OnTypedOnly() end\n",
     );
     write("app/types/client.lua", "---@meta\n\nfunction exports.strict_res:ClientOnly() end\n");
     write("strict_res/fxmanifest.lua", "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'\n");
@@ -17579,7 +17580,10 @@ fn strict_classes_declared_for_exports_check_what_is_used_through_them() {
         "app/server.lua",
         "local aliased = exports.strict_res\n\
          print(exports.strict_res:Declared(), exports.strict_res:ByStatement(), exports.strict_res:Registered())\n\
-         print(exports.strict_res.Missing, exports.strict_res:ClientOnly(), aliased.Missing)\n",
+         print(exports.strict_res.Missing, exports.strict_res:ClientOnly(), aliased.Missing)\n\
+         ---@param typed StrictExports\n\
+         local function read(typed) return typed:ByStatement(), typed:ClientOnly(), typed:OnTypedOnly() end\n\
+         print(read)\n",
     );
     write("app/client.lua", "print(exports.strict_res:ClientOnly(), exports.strict_res:Nope())\n");
     let mut client = Client::start(fixture.0.clone());
@@ -17594,8 +17598,11 @@ fn strict_classes_declared_for_exports_check_what_is_used_through_them() {
             "2 undeclared-field: Field `ClientOnly` is not declared in strict class `StrictExports`",
             "2 undeclared-field: Field `Missing` is not declared in strict class `StrictExports`",
             "2 undeclared-field: Field `Missing` is not declared in strict class `StrictExports`",
+            "4 undeclared-field: Field `ClientOnly` is not declared in strict class `StrictExports`",
+            "4 undeclared-field: Field `OnTypedOnly` is not declared in strict class `StrictExports`",
         ],
-        "methods that files describing the exports set count on their side, and so do registered exports"
+        "methods that files describing the exports set count on their side, also for a value of the class \
+         above them, and so do registered exports; a `---@type` above exports gives its class none"
     );
     assert_eq!(
         found("app/client.lua"),
@@ -17678,6 +17685,45 @@ fn declared_types_describe_the_exports_of_a_resource() {
     let (l, c) = pos(&server, "remote =", 0);
     let remote = client.hover_text("app/server.lua", l, c);
     assert!(!remote.contains("table[]"), "`ox_inventory/client.lua` declares for the client: {remote}");
+}
+
+#[test]
+fn a_class_above_exports_has_the_methods_set_on_them() {
+    let root = declared_exports_root();
+    let mut client = Client::start_with_library(root.join("workspace"), &root.join("types"));
+    let added = "---@param core qbx_core\n---@param inventory ox_inventory\nlocal function read(core, inventory)\n    \
+                 local typedCid = core:GetCid(1)\n    local typedSlots = inventory:Search('slots', 'lighter')\n    \
+                 print(typedCid, typedSlots)\nend\nprint(read)\n";
+    let undefined = |client: &mut Client, file: &str, from: u64| -> Vec<(u64, String)> {
+        let found = findings(client, file, &["undefined-field"]).into_iter();
+        found.filter(|(_, line, _)| *line >= from).map(|(_, line, message)| (line - from, message)).collect()
+    };
+
+    let server = client.open("app/server.lua");
+    let text = format!("{server}{added}");
+    client.change("app/server.lua", 2, &text);
+    let (l, c) = pos(&text, "typedCid =", 0);
+    let cid = client.hover_text("app/server.lua", l, c);
+    assert!(cid.contains("local typedCid: string"), "`qbx_core/server.lua` sets `GetCid` on the table: {cid}");
+    let line = server.lines().count() as u64;
+    assert_eq!(
+        undefined(&mut client, "app/server.lua", line),
+        [(4, "Field `Search` is not declared in `ox_inventory`".to_string())],
+        "`ox_inventory/client.lua` sets `Search` for the client"
+    );
+    client.change("app/server.lua", 3, &format!("{server}---@type qbx_core\nlocal typed\ntyped:"));
+    assert_eq!(client.completion_labels("app/server.lua", line as u32 + 2, 6), ["GetCid"]);
+
+    let own = client.open("app/client.lua");
+    let text = format!("{own}{added}");
+    client.change("app/client.lua", 2, &text);
+    let (l, c) = pos(&text, "typedSlots =", 0);
+    let slots = client.hover_text("app/client.lua", l, c);
+    assert!(slots.contains("local typedSlots: table[]"), "both `Search`es are signatures: {slots}");
+    assert_eq!(
+        undefined(&mut client, "app/client.lua", own.lines().count() as u64),
+        [(3, "Field `GetCid` is not declared in `qbx_core`".to_string())]
+    );
 }
 
 #[test]

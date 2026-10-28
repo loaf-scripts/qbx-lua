@@ -543,6 +543,8 @@ pub struct Index {
     member_extensions: FxHashMap<SmolStr, Vec<Slot>>,
     /// The `members` on `exports` that declare the type of a resource's exports, by resource name.
     export_types: FxHashMap<SmolStr, Vec<Slot>>,
+    /// Those of `export_types` that a `---@class` annotation makes the table of a class, by class.
+    export_classes: FxHashMap<SmolStr, Vec<Slot>>,
     /// The other resources that run a file at runtime through one of their imports, for each such
     /// file that its own manifest does not list as a script.
     pub loaders: FxHashMap<FileId, Vec<ResourceId>>,
@@ -643,6 +645,14 @@ fn folders(path: &Path) -> impl Iterator<Item = &[u8]> {
 
 /// Adds `slot` to the slots of `key` in file order, where a scan puts them, so that what lookups find
 /// first does not depend on which files were indexed again since.
+/// The class whose table `symbol` is, as a `---@class` annotation above it makes it.
+fn class_table_of(symbol: &Symbol) -> Option<&SmolStr> {
+    match &symbol.ty {
+        Type::Named(class, _) if symbol.is_class_table() => Some(&class.text),
+        _ => None,
+    }
+}
+
 fn insert_slot(map: &mut FxHashMap<SmolStr, Vec<Slot>>, key: &SmolStr, slot: Slot) {
     let slots = map.entry(key.clone()).or_default();
     let at = slots.partition_point(|existing| *existing < slot);
@@ -750,6 +760,9 @@ impl Index {
         for (i, member) in entry.index.members.iter().enumerate() {
             if member.owner == "exports" && entry.declares_export_type(i as u32) {
                 insert_slot(&mut self.export_types, &member.symbol.name, (id, i as u32));
+                if let Some(class) = class_table_of(&member.symbol) {
+                    insert_slot(&mut self.export_classes, class, (id, i as u32));
+                }
             }
         }
         if let Some(resource) = entry.resource.and_then(|r| self.resources.get_mut(r as usize)) {
@@ -777,7 +790,8 @@ impl Index {
         remove_file_slots(&mut self.member_extensions, members.iter().filter_map(|e| e.owner.as_ref()), id);
         remove_file_slots(&mut self.global_extensions, globals.iter().map(|e| &e.name), id);
         let exports = old.index.members.iter().filter(|m| m.owner == "exports");
-        remove_file_slots(&mut self.export_types, exports.map(|m| &m.symbol.name), id);
+        remove_file_slots(&mut self.export_types, exports.clone().map(|m| &m.symbol.name), id);
+        remove_file_slots(&mut self.export_classes, exports.filter_map(|m| class_table_of(&m.symbol)), id);
         Some(old)
     }
 
@@ -1363,6 +1377,21 @@ impl Index {
         let slots = self.members.get(owner.as_str()).into_iter().flatten();
         let describes = |(file, _): &&Slot| self.file(*file).is_some_and(|entry| entry.describes_exports_of(resource));
         self.export_type_slots(slots.filter(describes), from)
+    }
+
+    /// The resources whose exports are the table of the class `class` for code in `from`, as
+    /// `---@class qbx_core` above `exports.qbx_core = {}` makes them, so that what the files that
+    /// describe them set on them is a member of the class too.
+    pub fn export_tables_of(&self, class: &str, from: FileId) -> Vec<SmolStr> {
+        let slots = self.export_classes.get(class).into_iter().flatten();
+        let mut resources: Vec<SmolStr> =
+            self.export_type_slots(slots, from).into_iter().map(|(_, symbol)| symbol.name.clone()).collect();
+        resources.sort_unstable();
+        resources.dedup();
+        for resource in &resources {
+            self.note(|| Read::Members(SmolStr::new("exports"), Some(resource.clone())));
+        }
+        resources
     }
 
     fn export_type_slots<'a>(

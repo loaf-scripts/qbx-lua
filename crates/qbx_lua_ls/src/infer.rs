@@ -4833,18 +4833,7 @@ impl<'a> Infer<'a> {
                         out.extend(self.guarded(|| self.members_matching(&symbol.ty, filter)));
                     }
                 }
-                let typed = out.len();
-                for (file, symbol) in self.index.declared_export_members(resource, self.ctx.file) {
-                    if !wanted(&symbol.name) || out[..typed].iter().any(|m| m.name == symbol.name) {
-                        continue;
-                    }
-                    let declared = out[typed..].iter_mut().find(|m| m.name == symbol.name);
-                    match (declared.map(|m| &mut m.ty), &symbol.ty) {
-                        (Some(Type::Fun(fun)), Type::Fun(next)) => add_signature(fun, next),
-                        (Some(_), _) => {}
-                        (None, _) => out.push(member_from_symbol(file, symbol)),
-                    }
-                }
+                self.export_members(resource, filter, &mut out, 0);
                 let declared: FxHashSet<SmolStr> = out.iter().map(|m| m.name.clone()).collect();
                 for (file, symbol) in self.index.exports_of(resource, filter) {
                     if !declared.contains(&symbol.name) {
@@ -4856,6 +4845,25 @@ impl<'a> Infer<'a> {
             _ => {}
         }
         out
+    }
+
+    /// Adds to `out` what the files that describe the exports of `resource` set on them, as
+    /// `function exports.qbx_core:GetCid(source) end` does. The members of `out` from `start` on win
+    /// over those of the same name, and a method set in several of these files takes the signatures
+    /// of each.
+    fn export_members(&self, resource: &str, filter: Option<&str>, out: &mut Vec<MemberInfo>, start: usize) {
+        let typed = out.len();
+        for (file, symbol) in self.index.declared_export_members(resource, self.ctx.file) {
+            if filter.is_some_and(|f| f != symbol.name) || out[start..typed].iter().any(|m| m.name == symbol.name) {
+                continue;
+            }
+            let declared = out[typed..].iter_mut().find(|m| m.name == symbol.name);
+            match (declared.map(|m| &mut m.ty), &symbol.ty) {
+                (Some(Type::Fun(fun)), Type::Fun(next)) => add_signature(fun, next),
+                (Some(_), _) => {}
+                (None, _) => out.push(member_from_symbol(file, symbol)),
+            }
+        }
     }
 
     /// The members of the tables `owner` names, and of the tables they fall back on through the
@@ -5079,6 +5087,11 @@ impl<'a> Infer<'a> {
         // A field the class declares itself hides those of the same name its parents declare.
         let declared: Vec<SmolStr> = out[own..].iter().map(|member| member.name.clone()).collect();
         self.owner_members(name, filter, out);
+        // The exports of a resource that `---@class` above `exports.qbx_core = {}` declares are its
+        // table too.
+        for resource in self.index.export_tables_of(name, self.ctx.file) {
+            self.export_members(&resource, filter, out, own);
+        }
         // The functions its fields declare take the signatures of the methods set on its table.
         if fields {
             self.merge_definitions(&name.text, &mut out[own..]);

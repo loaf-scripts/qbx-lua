@@ -148,10 +148,12 @@ Overloads follow the side of the call, including `IsDuplicityVersion()` and `lib
 guards. Fields and functions set on a table inside such a guard, as ox_lib sets its server
 `lib.notify(playerId, data)`, only reach code of that side. A function `@field` that repeats the name of an unscoped one is another signature of it,
 as in LuaLS, and `---@field (server) Name fun(...)` repeated adds a signature for server calls
-only. Classes, fields, aliases and enums follow the manifest side of the file. Shared files and
-files of an unknown side see both sides. A `side` in a `qbxlint.toml` override gives a side
-to files a loader runs without a manifest entry. Naming a type in a script of a side that only
-the other side declares is reported as `undefined-doc-name`.
+only. Classes, fields, aliases and enums with such an attribute only reach scripts of that side:
+the manifest gives a script its side, and a `side` in a `qbxlint.toml` override gives one to
+files a loader runs without a manifest entry. Shared files and files of an unknown side see both
+sides. A type without an attribute reaches both sides wherever it is declared, since the data it
+describes travels between them through events and callbacks. Naming a type in a script of a side
+that only the other side declares is reported as `undefined-doc-name`.
 
 ## Signatures from several places
 

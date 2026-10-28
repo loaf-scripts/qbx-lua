@@ -583,7 +583,15 @@ impl<'a, 'b> Classes<'a, 'b> {
         if depth > MAX_DEPTH || !visited.insert(SmolStr::new(class)) {
             return false;
         }
-        if self.infer.index.declared_members_of(class, self.file()).iter().any(|member| member.name == name) {
+        let index = self.infer.index;
+        if index.declared_members_of(class, self.file()).iter().any(|member| member.name == name) {
+            return true;
+        }
+        // So do the exports of a resource that its `---@class` declares, as `exports.qbx_core = {}`.
+        let sets = |resource: &SmolStr| {
+            index.declared_export_members(resource, self.file()).iter().any(|(_, member)| member.name == name)
+        };
+        if index.export_tables_of(class, self.file()).iter().any(sets) {
             return true;
         }
         let defs = self.class_defs(class, from);

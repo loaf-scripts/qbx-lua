@@ -1590,7 +1590,9 @@ when the annotation is there; a plain `exports.Name = fn` registers an export of
 and a table a test assigns to `exports.phone` declares nothing. `exports.phone` and
 `exports['phone']` then offer the members of the declared type first and the exports the resource
 registers after them, the declared one winning when both name a member, also for resources the
-workspace lacks. Completion of `exports['` and of resource names, as in `GetResourceState('`,
+workspace lacks. As for a global table, `---@class` makes the exports the table of the class, so a
+value of type `qbx_core` has `GetCid` too, on the side of the file that sets it; `---@type` only
+types the exports. Completion of `exports['` and of resource names, as in `GetResourceState('`,
 lists those resources too. `fivem/unknown-export` only knows the exports resources register.
 
 Locale checks compare static `locale('key')` calls with `locales/en.json`, falling back to the first
