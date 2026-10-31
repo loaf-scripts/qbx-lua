@@ -408,6 +408,8 @@ With `strict`:
   field may hold the literal, as TypeScript narrows, not only those that declare the field with it.
   A `BaseTab|ReportsTab` whose `BaseTab` declares `type` with an alias that lists `"reports"` stays
   whole. See [Type guards](../crates/qbx_lua_ls/README.md#type-guards).
+- A `(partial)` class is no value of its parents unless it declares the fields they require itself,
+  as `Partial<Parent>` is no `Parent` in TypeScript. See [Partial classes](#partial-classes).
 - `fivem/native-wrong-side` reports the names of one side anywhere in a shared script that no guard
   keeps on that side, not only in the code that runs while it loads. See
   [Globals and client/server context](#globals-and-clientserver-context).
@@ -722,6 +724,37 @@ reported. Only clear cases count, and the rest is left alone:
   as classes.
 - Calls through globals in an opaque resource, such as an escrowed one; see
   [Escrowed, obfuscated and mixed-language resources](#escrowed-obfuscated-and-mixed-language-resources).
+
+## Partial classes
+
+`---@class (partial) Name : Parent` declares a class that is `Parent` with fields left out, as
+`Partial<Parent>` does in TypeScript. As in LuaLS, `missing-fields` only asks a table of it for the
+fields it declares itself. Unlike LuaLS, it also takes a value of `Parent` or a subclass of it, as a
+complete value has every field a partial one may leave out, unless that value lacks a field the
+partial class requires, or holds a type the partial class does not take for one:
+
+```lua
+---@class Appearance
+---@field hair number
+---@field model number
+
+---@class (partial) PartialAppearance : Appearance
+
+---@class (partial) NamedAppearance : Appearance
+---@field name string
+
+---@type Appearance
+local appearance = { hair = 1, model = 2 }
+
+---@type PartialAppearance
+local partial = appearance
+
+---@type NamedAppearance
+local named = appearance -- assign-type-mismatch: `name` is missing
+```
+
+With [`strict`](#strict-mode), as in TypeScript, a value of the partial class is no value of `Parent`
+either, unless it declares the fields `Parent` requires itself.
 
 ## Strict classes
 

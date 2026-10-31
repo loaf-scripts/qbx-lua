@@ -6184,6 +6184,113 @@ local holder = {}
 }
 
 #[test]
+fn partial_classes_take_their_parents_and_only_strict_tells_them_from_a_parent() {
+    let mut client = Client::start(fixture_root());
+    let text = "\
+---@class Test.Item
+---@class Test.Tool : Test.Item
+
+---@class Test.Full
+---@field a number
+---@field item Test.Item
+---@field next? Test.Full
+
+---@class Test.Child : Test.Full
+---@field c string
+
+---@class (partial) Test.Part : Test.Full
+---@field next? Test.Part
+
+---@class (partial) Test.Deep : Test.Part
+
+---@class (partial) Test.Own : Test.Full
+---@field c string
+
+---@class (partial) Test.Tools : Test.Full
+---@field item? Test.Tool
+
+---@class (partial) Test.Set : Test.Full
+---@field a number
+---@field item Test.Item
+
+---@class (partial) Test.Lone
+---@field a? number
+
+---@class Test.Pair
+---@field first Test.Full
+---@field second Test.Full
+
+---@class (partial) Test.PartPair : Test.Pair
+---@field first? Test.Own|Test.Part
+---@field second? Test.Own
+
+---@class Test.Unrelated
+---@field a number
+
+---@param value Test.Full
+local function needFull(value) return value end
+---@param value Test.Part
+local function needPart(value) return value end
+---@param value Test.Deep
+local function needDeep(value) return value end
+---@param value Test.Own
+local function needOwn(value) return value end
+---@param value Test.Tools
+local function needTools(value) return value end
+---@param value Test.Lone
+local function needLone(value) return value end
+---@param value Test.PartPair
+local function needPartPair(value) return value end
+
+---@type Test.Pair
+local pair
+---@type Test.Full
+local full
+---@type Test.Child
+local child
+---@type Test.Part
+local part
+---@type Test.Set
+local set
+---@type Test.Unrelated
+local unrelated
+
+needPart(full) -- a parent
+needPart(child) -- a subclass of the parent
+needDeep(full) -- through a partial parent
+needOwn(child) -- with the field the partial class requires
+needOwn(full) -- without it
+needTools(full) -- with a field the partial class narrows
+needLone(full) -- no parent to be
+needPart(unrelated) -- not related
+needPartPair(pair) -- `first` fits `Test.Part`, but `second` lacks the field of `Test.Own`
+needFull(child) -- a subclass
+needFull(set) -- with every required field of its own
+needFull(part) -- without them
+";
+    client.open_with(CLIENT, text);
+    let mismatch = |needle: &str, given: &str, param: &str| {
+        let message = format!("Cannot assign `{given}` to parameter `value` of type `{param}`");
+        ("param-type-mismatch".to_string(), pos(text, needle, 0).0 as u64, message)
+    };
+    let relaxed = [
+        mismatch("needOwn(full)", "Test.Full", "Test.Own"),
+        mismatch("needTools(full)", "Test.Full", "Test.Tools"),
+        mismatch("needLone(full)", "Test.Full", "Test.Lone"),
+        mismatch("needPart(unrelated)", "Test.Unrelated", "Test.Part"),
+        mismatch("needPartPair(pair)", "Test.Pair", "Test.PartPair"),
+    ];
+    let codes = ["param-type-mismatch"];
+    assert_eq!(findings(&mut client, CLIENT, &codes), relaxed, "as `Partial<Parent>` takes a parent in TypeScript");
+    client.set_strict(true);
+    assert_eq!(
+        added(&relaxed, &findings(&mut client, CLIENT, &codes)),
+        [mismatch("needFull(part)", "Test.Part", "Test.Full")],
+        "with `strict`, as a `Partial<Parent>` is no `Parent` in TypeScript"
+    );
+}
+
+#[test]
 fn a_type_below_the_class_types_the_table_as_a_value_of_it() {
     let mut client = Client::start(fixture_root());
     // LuaLS binds a `---@type` that follows the `---@class` to the statement, and the class to

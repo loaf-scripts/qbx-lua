@@ -30,6 +30,10 @@ use crate::types::{DescribedValue, FunType, Param, Shape, Type};
 
 const MAX_DEPTH: u32 = 8;
 
+/// A class, as `Classes::class_of` finds it: its name, the type arguments it is given and the file
+/// whose view of the names decides its declarations.
+type ClassRef = (SmolStr, Vec<Type>, FileId);
+
 /// A table constructor and the class it has to be.
 pub struct ClassTable<'c> {
     pub class: SmolStr,
@@ -801,10 +805,23 @@ impl<'a, 'b> Classes<'a, 'b> {
     /// generic, a name of no known class or alias and the names of native handles, which resources
     /// declare as classes too, leave the class open, and so does a generic class, as
     /// `TypedPromise<T>` or `Box<string>`, which lua-language-server does not compare either, unless
-    /// `strict` asks for it.
+    /// `strict` asks for it. A `(partial)` class takes the values `fills` tells, and with `strict` a
+    /// class takes a `(partial)` subclass as `keeps_fields` tells.
     fn class_mismatch(&self, expected: &Type, from: FileId, given: &Type) -> bool {
-        let Some((class, _, view)) = self.class_of(given, self.file()) else { return false };
-        if NATIVE_HANDLE_TYPES.contains(&class.as_str()) {
+        self.class_mismatch_at(expected, from, given, &mut Vec::new())
+    }
+
+    /// `class_mismatch`, while `assumed` holds the classes and the `(partial)` classes they are being
+    /// compared with, which a class whose fields hold itself meets again and takes to fit.
+    fn class_mismatch_at(
+        &self,
+        expected: &Type,
+        from: FileId,
+        given: &Type,
+        assumed: &mut Vec<(SmolStr, SmolStr)>,
+    ) -> bool {
+        let Some(class) = self.class_of(given, self.file()) else { return false };
+        if NATIVE_HANDLE_TYPES.contains(&class.0.as_str()) {
             return false;
         }
         let mut parts = Vec::new();
@@ -828,13 +845,73 @@ impl<'a, 'b> Classes<'a, 'b> {
                     Some((_, args, view)) if !self.infer.strict() && self.is_generic_class(part, &args, view) => {
                         return false
                     }
-                    Some((name, _, _)) => classes.push(name),
+                    Some(found) => classes.push(found),
                     None => return false,
                 },
                 _ => return false,
             }
         }
-        !classes.is_empty() && !classes.iter().any(|ancestor| self.extends(&class, view, ancestor))
+        !classes.is_empty()
+            && !classes.iter().any(|expected| match self.extends(&class.0, class.2, &expected.0) {
+                true => !self.infer.strict() || self.keeps_fields(&class, expected),
+                false => self.fills(&class, expected, assumed),
+            })
+    }
+
+    /// Whether every value of `given` is a value of `partial`, as a value of `Partial<Parent>` in
+    /// TypeScript: `partial` is a `(partial)` class, `given` is or extends a parent of it, and it fits
+    /// the fields `partial` declares itself, which it does not have only when they allow `nil`.
+    fn fills(&self, given: &ClassRef, partial: &ClassRef, assumed: &mut Vec<(SmolStr, SmolStr)>) -> bool {
+        let defs = self.class_defs(&partial.0, partial.2);
+        if !defs.iter().any(|(_, def)| def.partial) {
+            return false;
+        }
+        let pair = (given.0.clone(), partial.0.clone());
+        if assumed.contains(&pair) {
+            return true;
+        }
+        assumed.push(pair);
+        let of_parent = defs.iter().any(|(file, def)| {
+            def.parent_types
+                .iter()
+                .filter_map(|parent| self.class_of(parent, *file))
+                .any(|parent| self.extends(&given.0, given.2, &parent.0) || self.fills(given, &parent, assumed))
+        });
+        let fields = self.fields(&given.0, &given.1, given.2);
+        let fills = of_parent
+            && self.required_fields(&partial.0, &partial.1, partial.2).iter().all(|field| {
+                match fields.iter().find(|have| have.name == field.name) {
+                    Some(have) => !self.field_mismatch(field, &have.ty, assumed),
+                    None => self.admits_nil(&field.ty, field.file),
+                }
+            });
+        assumed.pop();
+        fills
+    }
+
+    /// Whether `field` of a `(partial)` class rejects a member of `given`, the type a class it is
+    /// compared with declares for it.
+    fn field_mismatch(&self, field: &ClassField, given: &Type, assumed: &mut Vec<(SmolStr, SmolStr)>) -> bool {
+        let mut parts = Vec::new();
+        self.flatten(given, self.file(), &mut parts, 0);
+        parts.iter().any(|part| {
+            self.rejects_value(&field.ty, field.file, part)
+                || self.class_mismatch_at(&field.ty, field.file, part, assumed)
+        })
+    }
+
+    /// Whether a value of `given`, which `extends` the class `ancestor`, has the fields `ancestor`
+    /// requires: a `(partial)` class only has those it declares itself, as `Partial<Parent>` is no
+    /// `Parent` in TypeScript.
+    fn keeps_fields(&self, given: &ClassRef, ancestor: &ClassRef) -> bool {
+        if given.0 == ancestor.0 || !self.class_defs(&given.0, given.2).iter().any(|(_, def)| def.partial) {
+            return true;
+        }
+        let own = self.required_fields(&given.0, &given.1, given.2);
+        self.required_fields(&ancestor.0, &ancestor.1, ancestor.2).iter().all(|field| {
+            self.admits_nil(&field.ty, field.file)
+                || own.iter().any(|have| have.name == field.name && !self.admits_nil(&have.ty, have.file))
+        })
     }
 
     /// The member of `given`, inferred in this file, that can clearly not be stored where
