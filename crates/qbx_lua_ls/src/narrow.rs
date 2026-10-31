@@ -64,6 +64,11 @@ pub enum Fact {
     /// of its types that leaves depends on the fields they declare, which `Infer::facts_left` reads
     /// into a `Without`; until then it rules out nothing.
     FieldFalsy { key: SmolStr },
+    /// Its field `key` is not `nil`, as `data.content ~= nil` tells about `data`, and with `truthy`
+    /// not `false` either, as `data.content` being true does. Which of its types that leaves depends
+    /// on the fields they declare, which `Infer::facts_left` reads into a `Without`; until then it
+    /// rules out nothing.
+    FieldSet { key: SmolStr, truthy: bool },
     /// It is none of these types, as a `Field` fact rules them out.
     Without(Vec<Type>),
     /// The side of an `and` or `or` at `side` was true, or false without `truthy`, which tells
@@ -145,6 +150,7 @@ impl Fact {
             | Fact::ReadIfNeverNil { .. }
             | Fact::Field { .. }
             | Fact::FieldFalsy { .. }
+            | Fact::FieldSet { .. }
             | Fact::Operand { .. } => Some(ty.clone()),
             Fact::Without(types) => (!types.contains(ty)).then(|| ty.clone()),
             Fact::AnyOf(alternatives) => {
@@ -2082,6 +2088,7 @@ impl<'a, 'r> Walker<'a, 'r> {
                 out.extend(self.place(cond).map(|field| (field, if holds { Fact::Truthy } else { Fact::Falsy })));
                 if holds {
                     self.reads(cond, out);
+                    self.field_set(cond, true, out);
                 } else if let Some((base, key)) = read_field(cond) {
                     // `data?.content` is false when `data` is `nil` or its `content` is.
                     out.extend(self.place(base).map(|place| (place, Fact::FieldFalsy { key })));
@@ -2165,12 +2172,22 @@ impl<'a, 'r> Walker<'a, 'r> {
     /// read from, as `tab.type == "reports"` does about `tab`, or with `equal` false `~=`.
     fn field_compared(&self, side: &Expr, value: &Type, equal: bool, out: &mut Facts) {
         if *value == Type::Nil {
+            if !equal {
+                self.field_set(side, false, out);
+            }
             return;
         }
         let Some((base, key)) = read_field(side) else { return };
         if let Some(place) = self.place(base) {
             out.push((place, Fact::Field { key, value: value.clone(), equal }));
         }
+    }
+
+    /// Adds that the field `side` reads is not `nil`, and with `truthy` not `false` either, to what
+    /// is known about the value it is read from.
+    fn field_set(&self, side: &Expr, truthy: bool, out: &mut Facts) {
+        let Some((base, key)) = read_field(side) else { return };
+        out.extend(self.place(base).map(|place| (place, Fact::FieldSet { key, truthy })));
     }
 
     /// Adds what `local` being true, or false without `holds`, tells about the locals of the value it

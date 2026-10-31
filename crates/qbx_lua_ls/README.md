@@ -219,7 +219,12 @@ left. With [strict](../../docs/reference.md#strict-mode), as TypeScript narrows,
 field may hold it is left. A field differs from a literal in every type but those that declare it
 as that literal alone. A false field, as in `if not data?.content then`, leaves out the types that
 declare it with a type that is never `nil` or `false`, while one that is optional, a `boolean` or
-not declared there stays. A comparison with another local narrows by what the type of that local rules out,
+not declared there stays. A true field, as in `if data.content then`, leaves out the types that
+declare it as only `nil` or `false` and the [strict classes](../../docs/reference.md#strict-classes)
+that do not declare it: after `if r.ok then`, an `Ok|Err` is the `Ok` whose `ok` is not `false`.
+Any other class that does not declare the field stays, as a table of it may hold more than its
+fields. `data.content ~= nil` reads the same, except that a field declared as `false` stays.
+A comparison with another local narrows by what the type of that local rules out,
 as TypeScript narrows by equality: after `if cam ~= activeCam then return end`, a `number?` is a
 `number` when `activeCam` is one, and a local typed as one literal narrows as that literal does.
 `type(name)` keeps the values of the kind it names. Classes count as tables, and

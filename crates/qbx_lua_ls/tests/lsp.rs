@@ -4317,6 +4317,121 @@ both({ type = 'home', label = 'h' })
 }
 
 #[test]
+fn set_fields_rule_out_the_types_that_cannot_hold_them() {
+    let mut client = Client::start(fixture_root());
+    let text = "\
+---@class (strict) Test.Lb
+---@field physical number
+---@field hair? number
+
+---@class (exact) Test.Other
+---@field hair? number
+
+---@class Test.Loose
+---@field hair? number
+
+---@class Test.Ok
+---@field ok true
+---@field value number
+
+---@class Test.Err
+---@field ok false
+---@field message string
+
+---@class Test.Holder
+---@field value Test.Lb|Test.Other
+
+---@param value Test.Lb
+local function takesLb(value) print(value) end
+
+---@param value Test.Ok
+local function takesOk(value) print(value) end
+
+---@param value Test.Lb|Test.Other
+local function truthy(value)
+    if value.physical then
+        takesLb(value)
+    end
+end
+truthy({ physical = 1 })
+
+---@param value Test.Lb|Test.Other
+local function set(value)
+    if value.physical ~= nil then
+        takesLb(value)
+    end
+end
+set({ physical = 1 })
+
+---@param value Test.Lb|Test.Other
+local function early(value)
+    if not value.physical then
+        return
+    end
+    takesLb(value)
+end
+early({ physical = 1 })
+
+---@param value Test.Lb|Test.Other?
+local function optional(value)
+    if value?.physical then
+        takesLb(value)
+    end
+end
+optional(nil)
+
+---@param holder Test.Holder
+local function nested(holder)
+    if holder.value.physical then
+        takesLb(holder.value)
+    end
+end
+nested({ value = { physical = 1 } })
+
+---@param value Test.Lb|Test.Other
+local function either(value)
+    if value.physical or value.hair then
+        takesLb(value) -- either may hold `hair`
+    end
+end
+either({ physical = 1 })
+
+---@param value Test.Lb|Test.Loose
+local function loose(value)
+    if value.physical then
+        takesLb(value) -- a loose class may hold more than its fields
+    end
+end
+loose({ physical = 1 })
+
+---@param result Test.Ok|Test.Err
+local function discriminated(result)
+    if result.ok then
+        takesOk(result)
+    end
+    if result.ok ~= nil then
+        takesOk(result) -- `false` is not `nil`
+    end
+end
+discriminated({ ok = true, value = 1 })
+";
+    client.open_with(CLIENT, text);
+    let mismatch = |needle: &str, given: &str, param: &str| {
+        let message = format!("Cannot assign `{given}` to parameter `value` of type `{param}`");
+        ("param-type-mismatch".to_string(), pos(text, needle, 0).0 as u64, message)
+    };
+    assert_eq!(
+        findings(&mut client, CLIENT, &["param-type-mismatch"]),
+        [
+            mismatch("takesLb(value) -- either", "Test.Lb|Test.Other", "Test.Lb"),
+            mismatch("takesLb(value) -- a loose", "Test.Lb|Test.Loose", "Test.Lb"),
+            mismatch("takesOk(result) -- `false`", "Test.Ok|Test.Err", "Test.Ok"),
+        ],
+        "a type stays when a table of it may hold the field"
+    );
+}
+
+#[test]
 fn false_fields_rule_out_the_types_that_declare_them_never_false() {
     let mut client = Client::start(fixture_root());
     let text = "\
@@ -6349,6 +6464,20 @@ local vendorStrict = { id = 'a', extra = 1 }
 local api = { name = 'a', version = 2, extend = function() end, extra = 1 }
 api.more = 1
 print(own, ownLoose, vendor, vendorStrict, api)
+
+---@class OwnOther
+---@field hair? string
+
+---@param value Own
+local function takesOwn(value) print(value) end
+
+---@param value Own|OwnOther
+local function guarded(value)
+    if value.id then
+        takesOwn(value)
+    end
+end
+guarded({ id = 'a' })
 ";
     write("main.lua", text);
     let mut client = Client::start(fixture.0.clone());

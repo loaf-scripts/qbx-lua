@@ -95,7 +95,7 @@ pub fn is_silenced(ws: &Workspace, path: &Path) -> bool {
 /// Whether `strict_classes` makes the classes declared in `file` strict. Only the workspace files
 /// whose diagnostics are reported follow it, so third-party classes stay loose unless they say
 /// otherwise.
-fn strict_by_default(ws: &Workspace, file: FileId) -> bool {
+pub(super) fn strict_by_default(ws: &Workspace, file: FileId) -> bool {
     ws.index.file(file).is_some_and(|f| {
         f.origin == FileOrigin::Workspace && ws.lint_config.strict_classes_at(&f.path) && !is_silenced(ws, &f.path)
     })
@@ -301,8 +301,9 @@ pub(crate) fn diagnostics_with_support(
         } else {
             None
         };
+        let strict_classes = |file| strict_by_default(ws, file);
         let ctx = FileContext::new(doc.file, &doc.text, &doc.chunk, &doc.resolution);
-        let infer = Infer::new(&ctx, &ws.index).with_strict(config.strict());
+        let infer = Infer::new(&ctx, &ws.index).with_strict(config.strict()).with_strict_classes(&strict_classes);
         let declared = Declared::new(&infer);
         let mut found = check_file(&FileInput {
             relative_path: &relative_path,

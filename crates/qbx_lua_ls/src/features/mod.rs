@@ -49,8 +49,9 @@ use crate::workspace::Workspace;
 /// where the file has it, for the features that show types: hover, signature help, completion,
 /// inlay hints and the declarations of a value's type.
 pub fn with_infer<R>(ws: &Workspace, doc: &Document, f: impl FnOnce(&Infer) -> R) -> R {
+    let strict_classes = |file| diagnostics::strict_by_default(ws, file);
     let ctx = FileContext::new(doc.file, &doc.text, &doc.chunk, &doc.resolution);
-    let infer = Infer::new(&ctx, &ws.index).with_strict(ws.strict_for(&doc.path));
+    let infer = Infer::new(&ctx, &ws.index).with_strict(ws.strict_for(&doc.path)).with_strict_classes(&strict_classes);
     f(&infer)
 }
 

@@ -14,6 +14,7 @@ use qbx_lua_syntax::{Comment, CommentKind, NumberValue, SmolStr, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::callback_wrappers::{self, Wrapper};
+use crate::features::class_tables::{Classes, Key};
 use crate::index::{
     instance_class, instance_owner, ClassDef, Distance, FileId, FileOrigin, Index, ResourceEntry, Symbol, SymbolKind,
 };
@@ -663,6 +664,9 @@ pub struct Infer<'a> {
     typing: RefCell<Vec<(SmolStr, Range)>>,
     /// Whether the file this inference serves follows `strict`; see `Infer::strict`.
     strict: bool,
+    /// Whether `strict_classes` makes the classes declared in a file strict, for the guards that
+    /// tell a strict class from one that declares a field; see `Infer::with_strict_classes`.
+    strict_classes: Option<&'a dyn Fn(FileId) -> bool>,
 }
 
 /// Natives call their handles `Vehicle`, `Ped` and so on. They are integers, and resources (ox_lib,
@@ -740,12 +744,20 @@ impl<'a> Infer<'a> {
             truncated: Cell::new(false),
             typing: RefCell::new(Vec::new()),
             strict: false,
+            strict_classes: None,
         }
     }
 
     /// An inference for a file whose configuration sets `strict` so.
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
+        self
+    }
+
+    /// An inference for a workspace where `applies` tells whether `strict_classes` makes the classes
+    /// declared in a file strict.
+    pub fn with_strict_classes(mut self, applies: &'a dyn Fn(FileId) -> bool) -> Self {
+        self.strict_classes = Some(applies);
         self
     }
 
@@ -1192,10 +1204,10 @@ impl<'a> Infer<'a> {
         Ok(Type::union(left.into_iter().chain(opaque)))
     }
 
-    /// `fact`, with the `Fact::Field`s and `Fact::FieldFalsy`s it holds read into the
-    /// `Fact::Without`s they make of `declared`, given `facts`, all that hold with it: the literals
-    /// that the `~=` comparisons of a field among them rule out together, as `"component"` and
-    /// `"prop"` do for a `"component"|"prop"`.
+    /// `fact`, with the `Fact::Field`s, `Fact::FieldFalsy`s and `Fact::FieldSet`s it holds read into
+    /// the `Fact::Without`s they make of `declared`, given `facts`, all that hold with it: the
+    /// literals that the `~=` comparisons of a field among them rule out together, as `"component"`
+    /// and `"prop"` do for a `"component"|"prop"`.
     fn with_field_types<'f>(&self, fact: &Cow<'f, Fact>, declared: &Type, facts: &[Cow<'f, Fact>]) -> Cow<'f, Fact> {
         match &**fact {
             Fact::Field { key, value, equal } => {
@@ -1209,15 +1221,16 @@ impl<'a> Infer<'a> {
                 Cow::Owned(self.field_fact(declared, key, value, *equal, &excluded))
             }
             Fact::FieldFalsy { key } => Cow::Owned(self.falsy_field_fact(declared, key)),
+            Fact::FieldSet { key, truthy } => Cow::Owned(self.set_field_fact(declared, key, *truthy)),
             Fact::AnyOf(alternatives)
-                if alternatives
-                    .iter()
-                    .flatten()
-                    .any(|fact| matches!(fact, Fact::Field { .. } | Fact::FieldFalsy { .. })) =>
+                if alternatives.iter().flatten().any(|fact| {
+                    matches!(fact, Fact::Field { .. } | Fact::FieldFalsy { .. } | Fact::FieldSet { .. })
+                }) =>
             {
                 let read = |fact: &Fact| match fact {
                     Fact::Field { key, value, equal } => self.field_fact(declared, key, value, *equal, &[]),
                     Fact::FieldFalsy { key } => self.falsy_field_fact(declared, key),
+                    Fact::FieldSet { key, truthy } => self.set_field_fact(declared, key, *truthy),
                     other => other.clone(),
                 };
                 Cow::Owned(Fact::AnyOf(alternatives.iter().map(|facts| facts.iter().map(read).collect()).collect()))
@@ -1302,24 +1315,50 @@ impl<'a> Infer<'a> {
             Type::Union(parts) => &parts[..],
             one => std::slice::from_ref(one),
         };
-        let unreadable = |part: &Type| {
-            matches!(
-                part,
-                Type::Boolean
-                    | Type::BooleanLit(_)
-                    | Type::Number
-                    | Type::Integer
-                    | Type::IntLit(_)
-                    | Type::Handle(_)
-                    | Type::Thread
-            )
-        };
         let never_falsy = |part: &Type| {
             let members = self.guarded(|| self.members_matching(part, Some(key)));
             let mut typed = members.iter().filter(|member| !member.inferred).peekable();
             typed.peek().is_some() && typed.all(|member| self.never_falsy(&member.ty))
         };
-        Fact::Without(parts.iter().filter(|part| unreadable(part) || never_falsy(part)).cloned().collect())
+        Fact::Without(parts.iter().filter(|part| has_no_fields(part) || never_falsy(part)).cloned().collect())
+    }
+
+    /// The types of `declared` that its field `key` not being `nil`, and with `truthy` not `false`
+    /// either, rules out, as a `Fact::Without`: those that declare the field as only those values,
+    /// and a strict class that does not declare it, as `Other` for `value.physical` of a `Lb|Other`.
+    /// Any other class that does not declare the field stays, as a table of it may hold more than
+    /// its fields. A number or a boolean is ruled out too, as reading a field from one raises an
+    /// error.
+    fn set_field_fact(&self, declared: &Type, key: &str, truthy: bool) -> Fact {
+        let parts = match declared {
+            Type::Union(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        let never_set = |part: &Type| {
+            let members = self.guarded(|| self.members_matching(part, Some(key)));
+            let mut typed = members.iter().filter(|member| !member.inferred).peekable();
+            typed.peek().is_some() && typed.all(|member| self.never_set(&member.ty, truthy))
+        };
+        let lacks = |part: &Type| {
+            let classes = Classes::new(self);
+            classes.class_of(part, self.ctx.file).is_some_and(|(class, _, view)| {
+                classes.is_strict(&class, view, |file| self.strict_classes.is_some_and(|applies| applies(file)))
+                    && !classes.declares(&class, view, &Key::Name(key))
+            })
+        };
+        let ruled_out = parts.iter().filter(|part| has_no_fields(part) || never_set(part) || lacks(part));
+        Fact::Without(ruled_out.cloned().collect())
+    }
+
+    /// Whether every value of `ty` is `nil`, or with `truthy` `nil` or `false`.
+    fn never_set(&self, ty: &Type, truthy: bool) -> bool {
+        let ty = self.expand_aliases(ty, 0);
+        let parts = match &ty {
+            Type::Union(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        !parts.is_empty()
+            && parts.iter().all(|part| matches!(part, Type::Nil) || (truthy && *part == Type::BooleanLit(false)))
     }
 
     /// Whether no value of `ty` is `nil` or `false`: a string, a number or a table never is, while a
@@ -5178,6 +5217,20 @@ impl<'a> Infer<'a> {
             out.extend(parents.into_iter().filter(|member| !declared.contains(&member.name)));
         }
     }
+}
+
+/// Whether reading a field from a value of `ty` raises an error, as it does for a number or a boolean.
+fn has_no_fields(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Boolean
+            | Type::BooleanLit(_)
+            | Type::Number
+            | Type::Integer
+            | Type::IntLit(_)
+            | Type::Handle(_)
+            | Type::Thread
+    )
 }
 
 /// Whether a declaration of a global as `ty` tells what the global holds. `Zone = nil` declares a
