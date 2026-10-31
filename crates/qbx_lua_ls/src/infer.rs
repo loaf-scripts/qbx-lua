@@ -4111,11 +4111,7 @@ impl<'a> Infer<'a> {
             Type::Array(inner) => {
                 self.unify(fun, inner, &self.key_value_types(arg, true).1, returned, bound, depth + 1);
             }
-            Type::Union(types) => {
-                for part in types.iter().filter(|t| !matches!(t, Type::Nil)) {
-                    self.unify(fun, part, &arg.without_nil(), returned, bound, depth + 1);
-                }
-            }
+            Type::Union(types) => self.unify_union(fun, types, arg, returned, bound, depth),
             Type::Fun(expected) => {
                 if let Some(given) = arg.as_fun() {
                     for (want, got) in expected.returns.iter().zip(&given.returns) {
@@ -4125,6 +4121,73 @@ impl<'a> Infer<'a> {
             }
             _ => {}
         }
+    }
+
+    /// Matches the types of a union parameter against the types of its argument, as TypeScript does.
+    /// A type of the parameter takes the types of the argument it names, or that bind a generic in
+    /// it, and a bare generic takes the others: `T` of `T|string` is the `number` of a
+    /// `string|number`, whatever order the union is written in. With nothing left it stays unbound,
+    /// where TypeScript binds it to the whole argument: a function that decodes a `T|string` gives
+    /// no `string` for one that holds JSON.
+    fn unify_union(
+        &self,
+        fun: &FunType,
+        types: &[Type],
+        arg: &Type,
+        returned: bool,
+        bound: &mut Vec<(SmolStr, Type)>,
+        depth: u32,
+    ) {
+        let arg = arg.without_nil();
+        let given = self.expand_aliases(&arg, 0);
+        let members = match &given {
+            Type::Union(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        let (bare, others): (Vec<&Type>, Vec<&Type>) = types
+            .iter()
+            .filter(|ty| !matches!(ty, Type::Nil))
+            .partition(|ty| matches!(ty, Type::Named(name, args) if args.is_empty() && self.is_generic(fun, name)));
+        let mut taken = vec![false; members.len()];
+        for part in others {
+            let binds = self.can_bind(fun, part);
+            let takes = |member: &Type| match binds {
+                true => {
+                    let mut trial = Vec::new();
+                    self.unify(fun, part, member, returned, &mut trial, depth + 1);
+                    !trial.is_empty()
+                }
+                false => self.names_member(part, member),
+            };
+            let matched: Vec<usize> = (0..members.len()).filter(|i| takes(&members[*i])).collect();
+            matched.iter().for_each(|i| taken[*i] = true);
+            if binds && !matched.is_empty() {
+                let matched = Type::union(matched.iter().map(|i| members[*i].clone()));
+                self.unify(fun, part, &matched, returned, bound, depth + 1);
+            }
+        }
+        let left: Vec<Type> =
+            members.iter().zip(&taken).filter(|(_, taken)| !**taken).map(|(m, _)| m.clone()).collect();
+        if left.is_empty() {
+            return;
+        }
+        let rest = if left.len() == members.len() { arg } else { Type::union(left) };
+        for part in bare {
+            self.unify(fun, part, &rest, returned, bound, depth + 1);
+        }
+    }
+
+    /// Whether `part`, a type of a union parameter, names `member`, a type of its argument: the same
+    /// type through aliases, or the type of a literal, with `integer` a `number`. A subclass is no
+    /// such type, so that the generic beside the class takes it.
+    fn names_member(&self, part: &Type, member: &Type) -> bool {
+        let part = self.expand_aliases(part, 0);
+        let parts = match &part {
+            Type::Union(parts) => &parts[..],
+            one => std::slice::from_ref(one),
+        };
+        let base = member.widen();
+        parts.iter().any(|part| *part == *member || *part == base || (*part == Type::Number && base == Type::Integer))
     }
 
     /// The type of a table constructor passed for `` `T`[] ``, whose strings name the classes `T`

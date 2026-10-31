@@ -10981,6 +10981,109 @@ assert(load('return 1'))()
 }
 
 #[test]
+fn generics_in_a_union_take_what_the_other_types_leave_of_the_argument() {
+    let mut client = Client::start(fixture_root());
+    let text = "\
+---@class Test.Base
+---@class Test.Sub : Test.Base
+---@alias Test.Text string
+
+---@generic T
+---@param value T|string
+---@return T?
+local function decode(value) end
+
+---@generic T
+---@param value T|Test.Text
+---@return T?
+local function decodeAlias(value) end
+
+---@generic T
+---@param value T|number
+---@return T?
+local function amount(value) end
+
+---@generic T
+---@param value T|Test.Base
+---@return T?
+local function classed(value) end
+
+---@generic T
+---@param value T|T[]
+---@return T
+local function many(value) end
+
+---@generic T
+---@param value T[]|T
+---@return T
+local function flipped(value) end
+
+---@generic T
+---@param value T|fun(): T
+---@return T
+local function lazy(value) end
+
+---@type string
+local plain = ''
+---@type string|number
+local mixed = ''
+---@type string|Test.Sub
+local mixedClass = ''
+---@type Test.Sub
+local sub = {}
+
+---@type table<string, string>?
+local fromLiteral = decode('{}')
+---@type table<string, string>?
+local fromString = decode(plain)
+local number = decode(mixed)
+local class = decode(mixedClass)
+local shape = decode({ x = 1 })
+local alias = decodeAlias(mixed)
+local subclass = classed(sub)
+local items = many({ 1, 2 })
+local item = many('a')
+local flippedItems = flipped({ 1, 2 })
+local flippedItem = flipped('a')
+local computed = lazy(function() return 1 end)
+local constant = lazy('a')
+print(fromLiteral, fromString, number, class, shape, alias, subclass, items, item)
+print(flippedItems, flippedItem, computed, constant, amount)
+";
+    client.open_with(CLIENT, text);
+    let codes = ["assign-type-mismatch", "param-type-mismatch"];
+    assert_eq!(
+        findings(&mut client, CLIENT, &codes),
+        [],
+        "a `string` that `T|string` takes whole leaves `T` unbound, as in lua-language-server"
+    );
+    client.set_strict(true);
+    assert_eq!(
+        findings(&mut client, CLIENT, &codes),
+        [],
+        "`strict` leaves `T` unbound too, as a decoded table is no string"
+    );
+    let expected = [
+        ("number", "number?"),
+        ("class", "Test.Sub?"),
+        ("shape", "{\n    x: integer,\n}?"),
+        ("alias", "number?"),
+        ("subclass", "Test.Sub?"),
+        ("items", "integer"),
+        ("item", "string"),
+        ("flippedItems", "integer"),
+        ("flippedItem", "string"),
+        ("computed", "integer"),
+        ("constant", "string"),
+    ];
+    for (name, ty) in expected {
+        let (line, character) = pos(text, &format!("local {name} ="), 6);
+        let hover = client.hover_text(CLIENT, line, character);
+        assert!(hover.contains(&format!("local {name}: {ty}")), "{name}: {hover}");
+    }
+}
+
+#[test]
 fn returned_functions_have_the_types_their_function_declares() {
     let mut client = Client::start(fixture_root());
     let text = "\

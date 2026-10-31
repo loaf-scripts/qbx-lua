@@ -614,7 +614,9 @@ and custom requests.
 - Types support completion, hover and navigation. The server does not check assignment types
   or provide full control-flow narrowing. Generic functions, classes and aliases take the types
   their arguments give them, but the constraints of their parameters, such as the `table` of
-  `---@generic T: table`, are not checked.
+  `---@generic T: table`, are not checked. A generic beside other types of a union takes what those
+  leave of the argument: `T` of `T|string` is the `number` of a `string|number`, and stays unknown
+  for a `string`.
 - Field references depend on the inferred owner type. Computed keys and fields reached through
   unknown types may not be found; known declarations that cannot be edited safely prevent rename.
 - Formatting applies to whole documents. Range formatting is not implemented.
