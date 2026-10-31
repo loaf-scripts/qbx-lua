@@ -6,7 +6,7 @@ use rustc_hash::FxHashSet;
 
 use super::{FileInput, Sink};
 use crate::rules;
-use crate::scope::{LocalId, Resolved};
+use crate::scope::{LocalId, Resolution, Resolved};
 
 /// Calls whose arguments decide money, items, permissions, commands or code.
 const SENSITIVE_METHODS: &[&str] = &[
@@ -70,12 +70,14 @@ impl Security<'_, '_> {
         }
         // A parameter table next to the query means values are bound; what is concatenated then is
         // structure (a WHERE clause, a column list), which placeholders cannot express.
-        let binds_parameters = args.get(1).is_some_and(|arg| !matches!(arg.kind, ExprKind::Function(_)));
+        let parameters = args.get(1).filter(|arg| !matches!(arg.kind, ExprKind::Function(_)));
         let built = match &query.unparen().kind {
-            ExprKind::Binary { op: BinOp::Concat, .. } => !binds_parameters && has_dynamic_part(query),
+            ExprKind::Binary { op: BinOp::Concat, .. } => parameters.is_none() && has_dynamic_part(query),
             ExprKind::MethodCall { base, method, args, .. } if method.text == "format" && !args.is_empty() => {
-                let only_identifiers = |text: &str| text.matches("%s").count() == text.matches("`%s`").count();
-                base.unparen().as_string().is_some_and(|text| !only_identifiers(text))
+                base.unparen().as_string().is_some_and(|text| {
+                    let fills = string_fills(text);
+                    !fills.iter().all(|value| args.get(*value).is_some_and(|fill| self.is_fixed(fill, parameters)))
+                })
             }
             _ => false,
         };
@@ -85,6 +87,37 @@ impl Security<'_, '_> {
                 query.span,
                 "this query is assembled from values; pass them as parameters with ? placeholders to rule out SQL injection",
             );
+        }
+    }
+
+    /// Whether `fill`, what a `%s` of a query inserts, can hold no value that reaches the database as
+    /// SQL: fixed text, the placeholders for the `parameters` of the query, or a list of fixed text.
+    fn is_fixed(&self, fill: &Expr, parameters: Option<&Expr>) -> bool {
+        !has_dynamic_part(fill)
+            || parameters.is_some_and(|parameters| sized_by(fill, parameters))
+            || self.joins_fixed_text(fill)
+    }
+
+    /// Whether `expr` is a `table.concat` of a local that only ever holds fixed text, as `fields` of
+    /// `fields[#fields + 1] = "label = ?"`. Any other use of the local may store something else.
+    fn joins_fixed_text(&self, expr: &Expr) -> bool {
+        let ExprKind::Call { callee, args, .. } = &expr.unparen().kind else { return false };
+        let [list, separator @ ..] = &args[..] else { return false };
+        if callee.dotted_path().as_deref() != Some("table.concat") || separator.iter().any(has_dynamic_part) {
+            return false;
+        }
+        let Some(id) = self.local_of(list) else { return false };
+        let mut uses =
+            ListUses { resolution: self.input.resolution, list: id, fixed: false, known: FxHashSet::default() };
+        uses.visit_block(&self.input.chunk.block);
+        uses.fixed && self.input.resolution.local(id).refs.iter().all(|r| uses.known.contains(&r.span))
+    }
+
+    fn local_of(&self, expr: &Expr) -> Option<LocalId> {
+        let ExprKind::Name(name) = &expr.unparen().kind else { return None };
+        match self.input.resolution.resolve_at(name.span.start)? {
+            Resolved::Local(id) => Some(id),
+            Resolved::Global(_) => None,
         }
     }
 
@@ -154,8 +187,122 @@ fn changes_schema(query: &Expr) -> bool {
 fn has_dynamic_part(expr: &Expr) -> bool {
     match &expr.unparen().kind {
         ExprKind::Binary { op: BinOp::Concat, lhs, rhs, .. } => has_dynamic_part(lhs) || has_dynamic_part(rhs),
+        ExprKind::Unary { op: UnOp::Neg, expr } => !matches!(expr.unparen().kind, ExprKind::Number(_)),
         ExprKind::String(_) | ExprKind::Number(_) => false,
         _ => true,
+    }
+}
+
+/// The values that the `%s` of the format string `text` insert, as their positions among those
+/// `format` is given. One written as `` `%s` `` inserts an identifier, and takes no placeholder.
+fn string_fills(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let (mut fills, mut value, mut at) = (Vec::new(), 0, 0);
+    while let Some(start) = bytes[at..].iter().position(|byte| *byte == b'%').map(|offset| at + offset) {
+        let mut end = start + 1;
+        while bytes.get(end).is_some_and(|byte| b"-+ #0123456789.".contains(byte)) {
+            end += 1;
+        }
+        let Some(kind) = bytes.get(end) else { break };
+        if *kind != b'%' {
+            let quoted = start > 0 && bytes[start - 1] == b'`' && bytes.get(end + 1) == Some(&b'`');
+            if *kind == b's' && !quoted {
+                fills.push(value);
+            }
+            value += 1;
+        }
+        at = end + 1;
+    }
+    fills
+}
+
+/// Whether `expr` is a call that only depends on how many `parameters` a query binds, as
+/// `GetPlaceholders(#ids)`, `("?,"):rep(#ids):sub(1, -2)` or `string.rep("?", #ids, ", ")` for
+/// `ids`: a list of placeholders, whatever the list holds.
+fn sized_by(expr: &Expr, parameters: &Expr) -> bool {
+    let is_length = |arg: &Expr| match &arg.unparen().kind {
+        ExprKind::Unary { op: UnOp::Len, expr } => {
+            expr.unparen().dotted_path().is_some_and(|path| parameters.unparen().dotted_path() == Some(path))
+        }
+        _ => false,
+    };
+    let is_fixed = |arg: &Expr| !has_dynamic_part(arg) || is_length(arg);
+    match &expr.unparen().kind {
+        ExprKind::Call { args, .. } => args.iter().all(is_fixed) && args.iter().any(is_length),
+        ExprKind::MethodCall { base, args, .. } => {
+            args.iter().all(is_fixed)
+                && (sized_by(base, parameters) || (!has_dynamic_part(base) && args.iter().any(is_length)))
+        }
+        _ => false,
+    }
+}
+
+/// Finds out how a file uses the local `list`, of which only a `table.concat` of it was seen so far.
+struct ListUses<'a> {
+    resolution: &'a Resolution,
+    list: LocalId,
+    /// Whether the local is declared with a table of fixed text.
+    fixed: bool,
+    /// The references to the local that store fixed text in it or leave what it holds alone.
+    known: FxHashSet<Span>,
+}
+
+impl ListUses<'_> {
+    /// Notes `expr` when it names the list.
+    fn note(&mut self, expr: &Expr) {
+        let ExprKind::Name(name) = &expr.unparen().kind else { return };
+        if self.is_list(name) {
+            self.known.insert(name.span);
+        }
+    }
+
+    fn is_list(&self, name: &Name) -> bool {
+        matches!(self.resolution.resolve_at(name.span.start), Some(Resolved::Local(id)) if id == self.list)
+    }
+}
+
+impl<'ast> Visitor<'ast> for ListUses<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match &stmt.kind {
+            StmtKind::Local { names, exprs, .. } => {
+                if let Some(local) = names.iter().position(|name| self.is_list(&name.name)) {
+                    self.fixed = exprs.get(local).is_some_and(|value| match &value.unparen().kind {
+                        ExprKind::Table(fields) => fields.iter().all(|field| match field {
+                            TableField::Positional(value) => !has_dynamic_part(value),
+                            _ => false,
+                        }),
+                        _ => false,
+                    });
+                }
+            }
+            StmtKind::Assign { targets, exprs } => {
+                if let ([target], [value]) = (&targets[..], &exprs[..]) {
+                    if let ExprKind::Index { base, .. } = &target.unparen().kind {
+                        if !has_dynamic_part(value) {
+                            self.note(base);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        visit::walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Unary { op: UnOp::Len, expr } => self.note(expr),
+            ExprKind::Call { callee, args, .. } => {
+                let path = callee.dotted_path();
+                let stores_fixed_text = path.as_deref() == Some("table.insert")
+                    && args.last().is_some_and(|value| !has_dynamic_part(value));
+                if path.as_deref() == Some("table.concat") || stores_fixed_text {
+                    args.first().into_iter().for_each(|list| self.note(list));
+                }
+            }
+            _ => {}
+        }
+        visit::walk_expr(self, expr);
     }
 }
 

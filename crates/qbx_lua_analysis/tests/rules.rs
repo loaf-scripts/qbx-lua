@@ -728,6 +728,61 @@ fn sql_must_use_placeholders() {
         lint("local name = 'x'\nMySQL.query(('SELECT * FROM %s WHERE altered = 1'):format(name))"),
         ["security/sql-concatenation"]
     );
+    let holes = "local ids, other, name = { 1 }, { 2 }, 'x'\nlocal function holes(n) return ('?,'):rep(n) end\nprint(other, name, holes)\n";
+    let fills = |fill: &str| format!("{holes}MySQL.query(('SELECT * FROM a WHERE id IN (%s)'):format({fill}), ids)");
+    // A `%s` that only inserts placeholders for what the query binds, or fixed text, holds no value.
+    for fill in ["holes(#ids)", "('?,'):rep(#ids):sub(1, -2)", "string.rep('?', #ids, ', ')", "'?, ?'", "'?' .. ', ?'"]
+    {
+        assert_eq!(lint(&fills(fill)), Vec::<&str>::new(), "{fill}");
+    }
+    for fill in ["holes(#other)", "string.rep(name, #ids)", "name", "('?,'):rep(#ids) .. name", "holes(#ids + name)"] {
+        assert_eq!(lint(&fills(fill)), ["security/sql-concatenation"], "{fill}");
+    }
+    assert_eq!(
+        lint("local name = 'x'\nMySQL.query(('SELECT %d FROM `%s` WHERE `a` = %s'):format(1, name, 'b'))"),
+        Vec::<&str>::new(),
+        "each `%s` goes by the value it takes"
+    );
+    assert_eq!(
+        lint("local name = 'x'\nMySQL.query(('SELECT %d FROM `%s` WHERE `a` = %s'):format(1, 'b', name))"),
+        ["security/sql-concatenation"]
+    );
+    assert_eq!(lint("MySQL.query(('SELECT %d%%s'):format(1))"), Vec::<&str>::new(), "`%%` inserts nothing");
+    assert_eq!(lint("MySQL.query(('SELECT %s, %s'):format('a'))"), ["security/sql-concatenation"]);
+    let joined = |setup: &str, separator: &str| {
+        format!(
+            "local name = 'x'\n{setup}\nMySQL.update.await(('UPDATE a SET %s'):format(table.concat(fields{separator})), {{ name }})"
+        )
+    };
+    // A list of fixed text joined into a query holds no value either.
+    for setup in [
+        "local fields = {}\nif name then fields[#fields + 1] = 'a = ?' else fields[#fields + 1] = 'a = NULL' end",
+        "local fields = {}\ntable.insert(fields, 'a = ?')\nif #fields > 0 then print(1) end",
+        "local fields = { 'a = ?', 'b = ?' }",
+    ] {
+        assert_eq!(lint(&joined(setup, ", ', '")), Vec::<&str>::new(), "{setup}");
+    }
+    for setup in [
+        "local fields\nfields = {}",
+        "local fields = {}\nfields[#fields + 1] = 'a = ' .. name",
+        "local fields = {}\ntable.insert(fields, name)",
+        "local fields = { name }",
+        "local fields = { a = 'b' }",
+        "local fields = {}\nprint(fields)",
+        "local function make() return {} end\nlocal fields = make()",
+    ] {
+        assert_eq!(lint(&joined(setup, ", ', '")), ["security/sql-concatenation"], "{setup}");
+    }
+    assert_eq!(
+        lint(&joined("local fields = { 'a = ?' }", ", name")),
+        ["security/sql-concatenation"],
+        "a separator is text in the query too"
+    );
+    assert_eq!(
+        lint("local function build(fields)\n    MySQL.query(('SELECT %s'):format(table.concat(fields, ', ')))\nend\nbuild({})"),
+        ["security/sql-concatenation"],
+        "a parameter holds what its callers give it"
+    );
 }
 
 /// Lints `source` as server code for `database`, with `sql/reserved-in-other-database` at `other`,
