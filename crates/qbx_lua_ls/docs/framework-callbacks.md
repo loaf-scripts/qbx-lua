@@ -56,13 +56,20 @@ wrapper's annotations.
 | Name | The first parameter typed `string`, or else the first that takes no function. |
 | Handler (`register`) or response function (`trigger`) | The first parameter typed `fun(...)` or `function`. |
 | Payload (`await`, `trigger`) | The `...` parameter. |
+| Arguments `register` passes the handler itself | The parameters its handler type names before `...`. |
 
 The tag travels with the function's type, so local aliases, table members and
 `:` methods of a wrapper are recognized too. Registrations are indexed like
 `lib.callback.register`: a doc comment directly above the registering statement
-types an inline handler and its parameters, and handlers registered outside the
-client drop their first parameter, `source`, from the payload. A call made on one
-side reaches handlers registered on the other side, as `lib.callback` does.
+types an inline handler and its parameters. A call made on one side reaches
+handlers registered on the other side, as `lib.callback` does.
+
+A handler's payload starts after the parameters its wrapper supplies. A wrapper
+typed `fun(source: number, phoneNumber: string, ...)` passes two, so a handler
+`function(source, phoneNumber, name)` takes `name` from the caller. Handlers
+registered outside the client always drop their first parameter, `source`, also
+when the handler type has no `...` or names nothing before it. A handler's own
+`...` is payload.
 
 `await` calls return the handler's `@return` types. `trigger` calls pass them to
 the response function's parameters. Wrappers without a family name share one set

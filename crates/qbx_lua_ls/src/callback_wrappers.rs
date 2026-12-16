@@ -20,6 +20,10 @@ pub struct Wrapper<'f> {
     pub function: Option<usize>,
     /// The `...` that `await` and `trigger` pass on to the handler.
     pub payload: Option<usize>,
+    /// How many leading arguments `register` passes the handler itself: the parameters its handler
+    /// type names before `...`, as the `source` and `phoneNumber` of
+    /// `fun(source: number, phoneNumber: string, ...)`. A type without `...` names none.
+    pub supplied: usize,
     /// How many arguments come before the first parameter, as `FunType::call_offsets` counts them.
     pub skip_args: usize,
 }
@@ -43,7 +47,12 @@ impl<'f> Wrapper<'f> {
         if tag.role != CallbackRole::Await && function.is_none() {
             return None;
         }
-        Some(Self { tag, name, function, payload, skip_args })
+        let supplied = function
+            .filter(|_| tag.role == CallbackRole::Register)
+            .and_then(|param| params[param].ty.as_fun())
+            .and_then(|handler| handler.params.iter().position(|p| !is_named(p)))
+            .unwrap_or(0);
+        Some(Self { tag, name, function, payload, supplied, skip_args })
     }
 
     pub fn family(&self) -> EventFamily {
@@ -108,9 +117,14 @@ pub fn handlers<'i>(
         .collect()
 }
 
-/// Handlers registered outside the client receive the calling player before the payload.
-pub fn source_skip(event: &EventDef, handler: &FunType) -> usize {
-    usize::from(event.side != Some(Side::Client) && !handler.params.is_empty())
+/// Where the payload starts in the parameters of a handler: after those the wrapper that registered
+/// it supplies, and after the calling player a handler registered outside the client receives
+/// first, even when the wrapper's handler type does not name it. The handler's own `...` takes
+/// payload, so the start is never past it.
+pub fn payload_start(event: &EventDef, handler: &FunType) -> usize {
+    let source = usize::from(event.side != Some(Side::Client));
+    let named = handler.params.iter().position(|p| p.name == "...").unwrap_or(handler.params.len());
+    event.supplied.max(source).min(named)
 }
 
 /// The function `trigger` passes the response to, taking what the handler returns.

@@ -168,7 +168,7 @@ pub fn wrapper_call(
         }
     }
     if wrapper.payload.is_some() {
-        params.extend(handler.params.iter().skip(callback_wrappers::source_skip(event, handler)).cloned());
+        params.extend(handler.params.iter().skip(callback_wrappers::payload_start(event, handler)).cloned());
     }
     let returns = match wrapper.tag.role {
         CallbackRole::Await if !handler.returns.is_empty() => handler.returns.clone(),

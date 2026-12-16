@@ -569,6 +569,21 @@ RegisterServerCallback('add', function(source, num1, num2) ... end)
 AwaitServerCallback('add')
 ```
 
+The parameters a `register` wrapper's handler type names before its `...` are passed by the wrapper,
+so they are not counted either:
+
+```lua
+---@callback register
+---@param event string
+---@param handler fun(source: number, phoneNumber: string, ...): ...
+function BaseCallback(event, handler) ... end
+
+---@param name string
+BaseCallback('setName', function(source, phoneNumber, name) ... end)
+
+AwaitServerCallback('setName', 'Bob') -- passes `name`
+```
+
 When several handlers are registered under the name, the one that needs the fewest values decides,
 and for `redundant-parameter` the one that takes the most.
 

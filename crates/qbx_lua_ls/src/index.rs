@@ -333,6 +333,9 @@ pub struct EventDef {
     /// The manifest side narrowed by the guard around this registration or trigger.
     pub side: Option<Side>,
     pub handler: Option<Arc<FunType>>,
+    /// How many leading parameters of `handler` the `@callback` wrapper that registered it supplies
+    /// itself, so that a call's payload starts after them.
+    pub supplied: usize,
     /// How many arguments the function a native registration passes takes and needs, with the
     /// parameters that the doc comment above the registration marks optional, as the linter reads it.
     pub arity: Option<Arity>,

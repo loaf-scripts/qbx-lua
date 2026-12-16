@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::class_tables::typed_tables;
 use super::{lua_block, markdown, with_infer};
-use crate::callback_wrappers::{source_skip, target_of, Wrapper};
+use crate::callback_wrappers::{payload_start, target_of, Wrapper};
 use crate::document::Document;
 use crate::index::{
     instance_class, AliasDef, ClassDef, EventDef, EventFamily, EventKind, FileId, FileOrigin, SymbolKind,
@@ -1064,7 +1064,7 @@ pub(super) fn event_handler_signature(event: &EventDef) -> Option<String> {
     if let EventFamily::Custom(_) = event.family {
         // What a caller passes, and what `await` returns.
         let mut payload = handler.clone();
-        payload.params.drain(..source_skip(event, handler));
+        payload.params.drain(..payload_start(event, handler));
         return Some(payload.signature(""));
     }
     if !matches!(event.family, EventFamily::QbCore | EventFamily::Esx) {

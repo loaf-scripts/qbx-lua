@@ -1,9 +1,9 @@
 //! `missing-parameter` and `redundant-parameter` for the payload of a `---@callback await` or
 //! `trigger` wrapper call: the values passed in its `...` go to the handler registered under the
-//! name it passes, so they have to cover that handler's required parameters, after the player a
-//! handler outside the client receives first, and the handler has to take them all. qbx-lint
-//! checks the wrapper's own parameters, but only the language server knows which handler a name
-//! reaches.
+//! name it passes, so they have to cover that handler's required parameters, after those the
+//! registering wrapper supplies and the player a handler outside the client receives first, and
+//! the handler has to take them all. qbx-lint checks the wrapper's own parameters, but only the
+//! language server knows which handler a name reaches.
 
 use qbx_lua_analysis::signature::{most_arguments, Requirement};
 use qbx_lua_syntax::ast::*;
@@ -23,8 +23,7 @@ pub struct Payload<'c> {
     pub span: Span,
     /// The values passed in the wrapper's `...`.
     pub args: &'c [Expr],
-    /// The parameters of each handler registered under the name, without the player a handler
-    /// outside the client receives first.
+    /// The parameters of each handler registered under the name, from where its payload starts.
     pub handlers: Vec<FunType>,
 }
 
@@ -147,7 +146,7 @@ impl<'c> Calls<'_, '_, 'c> {
             .into_iter()
             .filter_map(|(_, event)| {
                 let handler = event.handler.as_deref()?;
-                let params = handler.params[callback_wrappers::source_skip(event, handler)..].to_vec();
+                let params = handler.params[callback_wrappers::payload_start(event, handler)..].to_vec();
                 Some(FunType { params, ..FunType::default() })
             })
             .collect();

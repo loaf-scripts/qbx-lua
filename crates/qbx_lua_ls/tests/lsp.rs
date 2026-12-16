@@ -2007,6 +2007,131 @@ AwaitServerCallback('add', 'one', 2)
 }
 
 #[test]
+fn callback_payloads_start_after_what_the_wrapper_supplies() {
+    const SHARED: &str = "myresource/shared/config.lua";
+    let mut client = Client::start(fixture_root());
+    client.open_with(
+        SHARED,
+        "\
+---@callback register
+---@param event string
+---@param handler fun(source: integer, phoneNumber: string, ...): ...
+function BaseCallback(event, handler) end
+
+---@callback register
+---@param event string
+---@param handler fun(...): ...
+function RegisterLooseCallback(event, handler) end
+
+---@callback register
+---@param event string
+---@param handler fun(source: integer, data: table): ...
+function RegisterDataCallback(event, handler) end
+
+---@callback register
+---@param event string
+---@param handler fun(ped: integer, ...): ...
+function RegisterClientCallback(event, handler) end
+
+---@callback await
+---@param event string
+---@param ... any
+function AwaitServerCallback(event, ...) end
+
+---@callback await
+---@param event string
+---@param source integer
+---@param ... any
+function AwaitClientCallback(event, source, ...) end
+",
+    );
+    let server = "\
+---@param name string
+---@return boolean
+BaseCallback('setName', function(source, phoneNumber, name) return true end)
+
+BaseCallback('forward', function(source, ...) end)
+RegisterLooseCallback('open', function(...) end)
+
+---@param name string
+RegisterLooseCallback('loose', function(source, name) end)
+
+---@param data table
+RegisterDataCallback('data', function(source, data) end)
+
+AwaitClientCallback('seat', 1)
+AwaitClientCallback('seat', 1, 2)
+";
+    client.open_with(SERVER, server);
+    let text = "\
+---@param index integer
+RegisterClientCallback('seat', function(ped, index) end)
+
+local set = AwaitServerCallback('setName', 'Bob')
+AwaitServerCallback('setName')
+AwaitServerCallback('setName', '555', 'Bob')
+AwaitServerCallback('forward', 1, 2, 3)
+AwaitServerCallback('open', 1, 2)
+AwaitServerCallback('loose', 'Bob')
+AwaitServerCallback('loose')
+AwaitServerCallback('data', {})
+AwaitServerCallback('data')
+";
+    client.open_with(CLIENT, text);
+
+    let missing = |source: &str, needle: &str, message: &str| {
+        ("missing-parameter".to_string(), pos(source, needle, 0).0 as u64, message.to_string())
+    };
+    assert_eq!(
+        findings(&mut client, CLIENT, &["missing-parameter"]),
+        [
+            missing(
+                text,
+                "AwaitServerCallback('setName')",
+                "Callback 'setName' is called with 0 arguments, but needs 1; 'name' (string) will be nil"
+            ),
+            missing(
+                text,
+                "AwaitServerCallback('loose')",
+                "Callback 'loose' is called with 0 arguments, but needs 1; 'name' (string) will be nil"
+            ),
+            missing(
+                text,
+                "AwaitServerCallback('data')",
+                "Callback 'data' is called with 0 arguments, but needs 1; 'data' (table) will be nil"
+            ),
+        ],
+        "the wrapper passes `phoneNumber` itself, and the server passes the player whether or not the handler type \
+         names it; a handler type without `...` names no payload start"
+    );
+    assert_eq!(
+        findings(&mut client, CLIENT, &["redundant-parameter"]),
+        [(
+            "redundant-parameter".to_string(),
+            pos(text, "AwaitServerCallback('setName', '555'", 0).0 as u64,
+            "Callback 'setName' is called with 2 arguments, but its handler takes at most 1".to_string()
+        )],
+        "a handler's own `...` still takes the payload"
+    );
+    assert_eq!(
+        findings(&mut client, SERVER, &["missing-parameter"]),
+        [missing(
+            server,
+            "AwaitClientCallback('seat', 1)",
+            "Callback 'seat' is called with 0 arguments, but needs 1; 'index' (integer) will be nil"
+        )],
+        "a wrapper on the client supplies what its handler type names too"
+    );
+
+    let (l, c) = pos(text, "'Bob')", 0);
+    let result = client.request("textDocument/signatureHelp", client.position_params(CLIENT, l, c));
+    assert_eq!(result["signatures"][0]["label"], "AwaitServerCallback(event: string, name: string): boolean");
+    let (l, c) = pos(text, "setName", 3);
+    let hover = client.hover_text(CLIENT, l, c);
+    assert!(hover.contains("name: string") && !hover.contains("phoneNumber"), "{hover}");
+}
+
+#[test]
 fn new_files_register_callbacks_through_wrappers_of_other_files() {
     const NEW: &str = "myresource/callback-test.lua";
     let mut client = Client::start(fixture_root());

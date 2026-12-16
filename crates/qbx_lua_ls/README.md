@@ -545,6 +545,8 @@ function AwaitServerCallback(name, ...) end
 Calls to `AwaitServerCallback('name', ...)` then complete registered names and show
 the handler's payload parameters and return type, taken from the `---@param` and
 `---@return` lines above each `RegisterServerCallback('name', function(source, ...) end)`.
+The parameters the handler type names before its `...`, here `source`, are passed by
+the wrapper and left out of the payload.
 A `---@callback trigger` wrapper passes the response to a function argument instead,
 and an optional family name (`---@callback register shop`) keeps separate systems apart.
 

@@ -1061,6 +1061,7 @@ impl<'a> Indexer<'a> {
             family: wrapper.family(),
             side: self.regions.effective(offset, self.side),
             handler,
+            supplied: wrapper.supplied,
             arity: None,
             range: self.range(name_arg.span),
         });
@@ -1115,6 +1116,7 @@ impl<'a> Indexer<'a> {
             family,
             side,
             handler,
+            supplied: 0,
             arity,
             range: self.range(name_arg.span),
         });
