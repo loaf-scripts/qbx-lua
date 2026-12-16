@@ -828,11 +828,39 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Whether the current token starts another field of a table whose previous field, starting at
+    /// `previous`, has no `,` or `;` after it: a value or key on the same line, or on a later line
+    /// indented at least as far as the previous field's, as a field after a missing `}` of a nested
+    /// table is indented less.
+    fn field_follows(&self, previous: u32) -> bool {
+        use TokenKind as T;
+        let tok = self.tok();
+        let starts = match tok.kind {
+            T::Dot => self.peek_kind(1) == T::Name,
+            T::Name | T::Number | T::String | T::LongString | T::JenkinsHash | T::Nil | T::True | T::False => true,
+            T::Function | T::Not | T::Pound | T::Minus | T::Tilde | T::Ellipsis => true,
+            T::LBracket | T::LBrace | T::LParen => true,
+            _ => false,
+        };
+        let same_line = !self.source[self.prev_end() as usize..tok.span.start as usize].contains('\n');
+        starts && (same_line || self.indent_at(tok.span.start) >= self.indent_at(previous))
+    }
+
+    /// How many spaces and tabs start the line that holds `offset`.
+    fn indent_at(&self, offset: u32) -> usize {
+        let line = self.source[..offset as usize].rfind('\n').map_or(0, |newline| newline + 1);
+        self.source[line..].chars().take_while(|c| matches!(c, ' ' | '\t')).count()
+    }
+
     fn parse_table(&mut self) -> Expr {
         let open = self.bump();
         let mut fields = Vec::new();
+        // Where the first field without a separator ended, to go back to when the table is never
+        // closed: the missing `,` was then a missing `}`.
+        let mut unseparated: Option<(usize, usize, usize)> = None;
         while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
             let before = self.pos;
+            let errors_before = self.errors.len();
             let tok = self.tok();
             match tok.kind {
                 TokenKind::LBracket => {
@@ -857,12 +885,24 @@ impl<'a> Parser<'a> {
                 }
                 _ => fields.push(TableField::Positional(self.parse_expr())),
             }
-            if self.eat(TokenKind::Comma).is_none() && self.eat(TokenKind::Semi).is_none() {
-                break;
-            }
             if self.pos == before {
                 break;
             }
+            if self.eat(TokenKind::Comma).is_none() && self.eat(TokenKind::Semi).is_none() {
+                if !self.field_follows(tok.span.start) {
+                    break;
+                }
+                unseparated.get_or_insert((self.pos, self.errors.len(), fields.len()));
+                // A field that ends in an error, as a nested table without its `}`, has one already.
+                if self.errors.len() == errors_before {
+                    self.error_at(Span::empty(self.prev_end()), "expected ',' or ';' after table field");
+                }
+            }
+        }
+        if let Some((pos, errors, len)) = unseparated.filter(|_| !self.at(TokenKind::RBrace)) {
+            self.pos = pos;
+            self.errors.truncate(errors);
+            fields.truncate(len);
         }
         let close = self.expect_closing(TokenKind::RBrace, "{", open.span);
         Expr { kind: ExprKind::Table(fields), span: open.span.to(close) }

@@ -157,6 +157,66 @@ fn reports_unclosed_blocks() {
     assert!(first_error("a.b").contains("not a statement"));
 }
 
+/// The message of each error with the line and column it starts at, counted from 1.
+fn errors_at(source: &str) -> Vec<(usize, usize, String)> {
+    let position = |offset: usize| {
+        let before = &source[..offset];
+        let line = before.matches('\n').count() + 1;
+        (line, offset - before.rfind('\n').map_or(0, |newline| newline + 1) + 1)
+    };
+    parse(source)
+        .errors
+        .into_iter()
+        .map(|error| {
+            let (line, column) = position(error.span.start as usize);
+            (line, column, error.message)
+        })
+        .collect()
+}
+
+#[test]
+fn tables_read_on_past_a_missing_separator() {
+    let missing = |line, column| (line, column, "expected ',' or ';' after table field".to_string());
+    let chunk =
+        parse("local apps = {\n    Birdy = true\n    YellowPages = true,\n    Darkchat = true,\n}\nprint(apps)");
+    assert_eq!(chunk.errors.len(), 1);
+    assert_eq!(chunk.block.stmts.len(), 2);
+    let StmtKind::Local { exprs, .. } = &chunk.block.stmts[0].kind else { panic!() };
+    let ExprKind::Table(fields) = &exprs[0].kind else { panic!() };
+    assert_eq!(fields.len(), 3);
+    assert_eq!(errors_at("local apps = {\n    Birdy = true\n    YellowPages = true,\n}"), [missing(2, 17)]);
+    assert_eq!(
+        errors_at("local t = { a = 1 b = 2, [3] = 4 'x' .y }"),
+        [missing(1, 18), missing(1, 33), missing(1, 37)]
+    );
+    assert_eq!(
+        errors_at("local t = {\n    1\n    not x,\n    {}\n    function() end\n}"),
+        [missing(2, 6), missing(4, 7)]
+    );
+}
+
+#[test]
+fn tables_that_lack_their_brace_are_not_read_on() {
+    // A field indented less than the one before belongs to a table around it.
+    assert_eq!(
+        errors_at("Config = {\n    a = {\n        x = 1\n    b = 2,\n}"),
+        [(4, 5, "expected '}' to close '{' near 'b'".to_string())]
+    );
+    // Statements that follow a table without its `}` end it, as before.
+    assert_eq!(
+        errors_at("local t = {\n    a = 1\n\nlocal x = 2"),
+        [(4, 1, "expected '}' to close '{' near 'local'".to_string())]
+    );
+    let unclosed = parse("local t = {\n    a = 1\nfoo = 2\nprint(t)");
+    assert_eq!(unclosed.errors.len(), 1, "{:?}", unclosed.errors);
+    assert!(unclosed.errors[0].message.contains("expected '}'"));
+    assert_eq!(unclosed.block.stmts.len(), 3);
+    // Fields on the same line that never reach a `}` leave the table where the first one ends.
+    let same_line = parse("local t = { a = 1 b = 2\nlocal x = 3");
+    assert_eq!(same_line.errors.len(), 1, "{:?}", same_line.errors);
+    assert!(same_line.errors[0].message.contains("near 'b'"));
+}
+
 #[test]
 fn accepts_code_seen_in_real_resources() {
     parse_ok("if a then b = 1 else if c then b = 2 end end");
