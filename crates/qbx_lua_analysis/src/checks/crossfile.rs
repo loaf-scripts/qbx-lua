@@ -130,9 +130,10 @@ impl CrossFile<'_, '_> {
         }
         // Another resource's handler may ignore trailing payload on purpose, so a trigger passes
         // too much only for an event its own resource handles, and only when no handler anywhere
-        // takes what it passes.
+        // takes what it passes. A local event reaches every resource on this side, so what the
+        // handlers leave out may be for others that listen, as it is for a hook only they handle.
         let handled_here = own.is_none() || reachable.iter().any(|r| owned_by(r) && r.handler.is_some());
-        let most = arities.iter().map(|a| a.params).max().filter(|_| handled_here);
+        let most = arities.iter().map(|a| a.params).max().filter(|_| handled_here && call != "TriggerEvent");
         // A parameter that the doc comment of a handler marks optional may be left out.
         let least = arities.iter().map(|a| a.required).min().unwrap_or(0);
         if most.is_some_and(|most| passed > most) {
