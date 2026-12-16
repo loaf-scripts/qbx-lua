@@ -38,6 +38,7 @@ pub(super) fn check(input: &FileInput, sink: &mut Sink) {
             continue;
         }
         check_const_writes(local, sink);
+        check_loop_control_writes(local, sink);
         if ignored(local) || local.kind == LocalKind::ImplicitSelf {
             continue;
         }
@@ -119,6 +120,28 @@ fn check_const_writes(local: &Local, sink: &mut Sink) {
             write.span,
             format!("cannot assign to '{}': it is declared <{label}>", local.name),
         );
+    }
+}
+
+/// `loop-variable-reassign`: Lua 5.5 does not compile an assignment to the control variable of a
+/// `for` loop. LuaGLM 5.5 does compile a compound one, such as `i += 1`, which then changes the
+/// variable the loop itself counts with, where Lua 5.4 changes the copy the body gets.
+fn check_loop_control_writes(local: &Local, sink: &mut Sink) {
+    if !local.loop_control {
+        return;
+    }
+    let name = &local.name;
+    for write in local.refs.iter().filter(|r| r.write) {
+        // A compound assignment reads its target where it writes it.
+        let compound = local.refs.iter().any(|r| !r.write && r.span == write.span);
+        let message = match compound {
+            true => format!(
+                "compound assignment to '{name}' changes the variable the for loop itself continues from in Lua 5.5, \
+                 and a copy in Lua 5.4"
+            ),
+            false => format!("cannot assign to '{name}': Lua 5.5 makes the control variable of a for loop read-only"),
+        };
+        sink.report(rules::LOOP_VARIABLE_REASSIGN, write.span, message);
     }
 }
 

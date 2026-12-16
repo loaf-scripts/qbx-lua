@@ -40,3 +40,8 @@ Notify('saved', 5000, 'success')
 for i = 3, 1 do
     print(i)
 end
+
+for slot in pairs(Config) do
+    slot = tonumber(slot)
+    print(slot)
+end

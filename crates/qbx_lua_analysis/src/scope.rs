@@ -29,6 +29,9 @@ pub struct Local {
     pub decl: Span,
     pub kind: LocalKind,
     pub attrib: Option<Attrib>,
+    /// The variable of a numeric `for`, or the first of a generic one, which Lua 5.5 makes
+    /// read-only.
+    pub loop_control: bool,
     pub func: FuncId,
     pub visible_from: u32,
     pub scope_end: u32,
@@ -216,6 +219,7 @@ impl Resolver {
             decl: name.span,
             kind,
             attrib,
+            loop_control: false,
             func: self.func(),
             visible_from,
             scope_end,
@@ -388,7 +392,8 @@ impl Resolver {
                 // Visible from the end of the header, as parameters are from the `)`, so a comment
                 // above the first statement of the body, like a `---@cast`, sees the variable.
                 let header_end = step.as_ref().unwrap_or(limit).span.end;
-                self.declare(var, LocalKind::LoopVar, None, header_end, stmt.span.end, true);
+                let id = self.declare(var, LocalKind::LoopVar, None, header_end, stmt.span.end, true);
+                self.out.locals[id as usize].loop_control = true;
                 self.block(body, stmt.span.end);
                 self.scopes.pop();
             }
@@ -398,8 +403,9 @@ impl Resolver {
                 }
                 self.scopes.push(Scope { names: Vec::new() });
                 let header_end = exprs.last().map_or(body.span.start, |expr| expr.span.end);
-                for name in names {
-                    self.declare(name, LocalKind::LoopVar, None, header_end, stmt.span.end, true);
+                for (i, name) in names.iter().enumerate() {
+                    let id = self.declare(name, LocalKind::LoopVar, None, header_end, stmt.span.end, true);
+                    self.out.locals[id as usize].loop_control = i == 0;
                 }
                 self.block(body, stmt.span.end);
                 self.scopes.pop();

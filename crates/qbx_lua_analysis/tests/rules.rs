@@ -1763,6 +1763,64 @@ fn reported_lines(source: &str, code: &str) -> Vec<u32> {
 }
 
 #[test]
+fn assignments_to_the_control_variable_of_a_for_loop() {
+    let source = "local t, total = {}, 0
+for i = 1, 3 do
+    i = i + 1
+end
+for key, value in pairs(t) do
+    key = tostring(key)
+    value = value + 1
+    total = total + value + #key
+end
+for i = 1, 3 do
+    local function bump()
+        i = i + 1
+    end
+    bump()
+end
+for i = 1, 3 do
+    total, i = i, total
+end
+for i = 1, 3 do
+    function i() end
+end
+for i = 1, 3 do
+    i += 10
+    total = total + i
+end
+for i = 1, 3 do
+    local i = i + 1
+    i = i + 1
+    total = total + i
+end
+for _, value in ipairs(t) do
+    for i = 1, value do
+        value = value - i
+    end
+end
+for i = 1, 3 do
+    t[i] = i
+    t.i = i
+end
+local i = 0
+for _ = 1, 3 do
+    i = i + 1
+end
+print(i)";
+    assert_eq!(reported_lines(source, "loop-variable-reassign"), [3, 6, 12, 17, 20, 23]);
+    let messages: Vec<String> = findings(source, "loop-variable-reassign").into_iter().map(|(_, m)| m).collect();
+    assert_eq!(messages[0], "cannot assign to 'i': Lua 5.5 makes the control variable of a for loop read-only");
+    assert_eq!(messages[1], "cannot assign to 'key': Lua 5.5 makes the control variable of a for loop read-only");
+    assert_eq!(
+        messages[5],
+        "compound assignment to 'i' changes the variable the for loop itself continues from in Lua 5.5, and a copy \
+         in Lua 5.4"
+    );
+    assert!(findings(source, "const-reassign").is_empty());
+}
+
+#[test]
 fn loops_that_count_up_past_their_end() {
     let source = "local t, n, step = {}, 5, 2
 for i = 10, 1 do print(i) end
