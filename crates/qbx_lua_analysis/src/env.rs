@@ -154,8 +154,10 @@ pub fn leading_doc_lines<'a>(source: &'a str, comments: &[Comment], offset: u32)
     let mut cursor = offset;
     let end = comments.partition_point(|c| c.span.end <= offset);
     for comment in comments[..end].iter().rev() {
+        // Code in the gap ends the search before its newlines are counted, which would read the
+        // whole file between a comment at its top and a function argument far below.
         let gap = &source[comment.span.end as usize..cursor as usize];
-        if gap.bytes().filter(|b| *b == b'\n').count() > 1 || !gap.trim().is_empty() {
+        if !gap.trim().is_empty() || gap.bytes().filter(|b| *b == b'\n').count() > 1 {
             break;
         }
         if !source[..comment.span.start as usize].rsplit('\n').next().unwrap_or("").trim().is_empty() {
